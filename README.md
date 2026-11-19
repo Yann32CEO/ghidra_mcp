@@ -2,6 +2,21 @@
 
 Use Ghidra from a local MCP client to decompile functions, trace callers, search memory and edit a program database. The Python stdio server exposes 53 tools and connects to Ghidra's GUI or a managed headless worker. Native Linux debugging uses radare2.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    Client[MCP client] -->|MCP over stdio| Server[Local Python MCP server]
+    Server -->|Authenticated loopback HTTP| GUI[Ghidra GUI extension]
+    Server -->|Authenticated loopback HTTP| Worker[Headless Ghidra worker]
+    Server -->|Native debugger tools| R2[radare2]
+    GUI --> Open[Open program in CodeBrowser]
+    Worker --> Project[Program in a dedicated Ghidra project]
+    R2 --> Process[Local Linux process]
+```
+
+Each Ghidra session selects one program. GUI and headless sessions run the same Java analysis engine inside their respective Ghidra processes. For native debugging, the Python server starts radare2 and returns a separate debugger session ID. [Architecture details](ARCHITECTURE.md)
+
 ## Install
 
 You need Linux, Ghidra 12.2, JDK 25 or newer and Python 3.12 or newer. Install radare2 for the optional native debugger.
