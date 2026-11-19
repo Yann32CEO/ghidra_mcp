@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ghidra MCP private bridge request v1",
+  "type": "object",
+  "required": [
+    "api_version",
+    "request_id",
+    "operation"
+  ],
+  "properties": {
+    "api_version": {
+      "const": "1"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "program_id": {
+      "type": "string"
+    },
+    "operation": {
+      "enum": [
+        "list_programs",
+        "get_program_info",
+        "list_functions",
+        "get_function",
+        "decompile_function",
+        "get_disassembly",
+        "search_strings",
+        "get_xrefs",
+        "get_function_context",
+        "rename_function",
+        "rename_symbol",
+        "set_comment",
+        "save_program",
+        "get_current_location",
+        "get_selection",
+        "navigate_to",
+        "start_analysis",
+        "get_job",
+        "cancel_job",
+        "shutdown",
+        "clear_listing",
+        "create_function",
+        "decode_instructions",
+        "disassemble_range",
+        "get_memory_map",
+        "read_memory",
+        "set_function_body",
+        "set_instruction_flow",
+        "search_memory",
+        "patch_memory",
+        "list_data_types",
+        "get_data_at",
+        "create_structure",
+        "apply_data_type",
+        "get_call_graph"
+      ]
+    },
+    "arguments": {
+      "type": "object",
+      "default": {}
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 180,
+      "default": 45
+    }
+  },
+  "additionalProperties": false
+}

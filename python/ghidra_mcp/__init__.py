@@ -1,0 +1,1 @@
+"""Local Ghidra MCP integration."""

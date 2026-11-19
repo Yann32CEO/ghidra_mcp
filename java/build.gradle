@@ -1,0 +1,3 @@
+def ghidraDir = System.getenv('GHIDRA_INSTALL_DIR')
+if (!ghidraDir) throw new GradleException('Set GHIDRA_INSTALL_DIR to the Ghidra installation')
+apply from: new File(ghidraDir, 'support/buildExtension.gradle')

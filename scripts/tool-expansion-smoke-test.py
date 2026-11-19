@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Exercise the added memory, datatype, call-graph and debugger MCP tools."""
+
+import asyncio
+import json
+import os
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+from uuid import uuid4
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def data(result):
+    return result.structuredContent or json.loads(result.content[0].text)
+
+
+def plus(address, amount):
+    space, value = address.split(":")
+    return f"{space}:{int(value, 16) + amount:08x}"
+
+
+async def main():
+    scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-tools-{uuid4().hex[:12]}"
+    scratch.mkdir(mode=0o700, parents=True)
+    fixture = scratch / "tool-fixture"
+    subprocess.run(
+        ["gcc", "-g", "-O0", "-fno-pie", "-no-pie", str(ROOT / "tests/tool_fixture.c"), "-o", str(fixture)],
+        check=True,
+    )
+    archive = max((ROOT / "java/dist").glob("*.zip"), key=lambda path: path.stat().st_mtime)
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(scratch / "extension")
+    module = scratch / "extension/GhidraMCP"
+    env = {
+        **os.environ,
+        "GHIDRA_MCP_WORKSPACE": str(scratch / "projects"),
+        "GHIDRA_MCP_RUNTIME_DIR": str(scratch / "runtime"),
+        "GHIDRA_JAVA_OPTIONS": (
+            f"-Dapplication.settingsdir={scratch}/settings "
+            f"-Dghidra.external.modules={module}"
+        ),
+    }
+    parameters = StdioServerParameters(command=str(ROOT / ".venv/bin/ghidra-mcp"), env=env)
+    checks = []
+    async with stdio_client(parameters) as (read, write):
+        async with ClientSession(read, write) as client:
+            await client.initialize()
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            assert len(names) == 53, sorted(names)
+            for required in {
+                "search_memory", "patch_memory", "list_data_types", "get_data_at",
+                "create_structure", "apply_data_type", "get_call_graph",
+                "debug_write_memory", "debug_write_register",
+            }:
+                assert required in names
+
+            async def call(tool, **arguments):
+                response = await client.call_tool(tool, arguments)
+                assert not response.isError, (tool, response.content)
+                checks.append(tool)
+                return data(response)
+
+            async def error(tool, code, **arguments):
+                response = await client.call_tool(tool, arguments)
+                assert response.isError and code in str(response.content), (tool, response)
+                checks.append(f"{tool}: {code}")
+
+            job = await call("import_binary", binary_path=str(fixture))
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                state = await call("get_job", job_id=job["job_id"])
+                if state["state"] in ("failed", "completed", "cancelled"):
+                    break
+                await asyncio.sleep(0.4)
+            assert state["state"] == "completed", state
+            sid = state["result"]["session_id"]
+            instances = await call("list_instances")
+            assert len(instances["instances"]) == 1, instances
+            bridge = instances["instances"][0]
+            assert bridge["bridge_version"] == "0.3.1", bridge
+            assert {"memory_search", "memory_patch", "types", "call_graph"}.issubset(
+                bridge["capabilities"]
+            ), bridge
+
+            patch_bytes = (await call(
+                "search_memory", session_id=sid, pattern_hex="deadbeef", limit=10
+            ))["items"]
+            assert len(patch_bytes) == 1, patch_bytes
+            patch_address = patch_bytes[0]["address"]
+            assert len((await call(
+                "search_memory", session_id=sid, pattern_hex="de00be00", mask_hex="ff00ff00", limit=10
+            ))["items"]) == 1
+            await error(
+                "patch_memory", "PATCH_CONFLICT", session_id=sid, address=patch_address,
+                expected_hex="00000000", patch_hex="01020304",
+            )
+            assert (await call(
+                "read_memory", session_id=sid, address=patch_address, length=4
+            ))["hex"] == "deadbeef"
+            patched = await call(
+                "patch_memory", session_id=sid, address=patch_address,
+                expected_hex="deadbeef", patch_hex="aabbccdd",
+            )
+            assert patched["after_hex"] == "aabbccdd" and patched["listing_cleared"]
+            assert len((await call(
+                "search_memory", session_id=sid, pattern_hex="aabbccdd", limit=10
+            ))["items"]) == 1
+            await call(
+                "patch_memory", session_id=sid, address=patch_address,
+                expected_hex="aabbccdd", patch_hex="deadbeef",
+            )
+
+            type_bytes = (await call(
+                "search_memory", session_id=sid, pattern_hex="1122334455667788", limit=10
+            ))["items"]
+            assert len(type_bytes) == 1, type_bytes
+            type_address = type_bytes[0]["address"]
+            types = await call("list_data_types", session_id=sid, limit=1000)
+            byte_types = [item for item in types["items"] if item["length"] == 1]
+            assert byte_types, types
+            byte_type = byte_types[0]["path"]
+            await call(
+                "clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7)
+            )
+            structure = await call(
+                "create_structure", session_id=sid, name="MCPHeader", length=8,
+                fields=[
+                    {"offset": 0, "name": "magic", "data_type_path": byte_type},
+                    {"offset": 4, "name": "kind", "data_type_path": byte_type},
+                ],
+            )
+            assert structure["data_type"]["path"] == "/MCP/MCPHeader", structure
+            assert structure["data_type"]["length"] == 8, structure
+            (scratch / "type-setup.json").write_text(json.dumps({
+                "address": type_address, "structure": structure,
+                "memory_map": await call("get_memory_map", session_id=sid),
+            }, indent=2) + "\n")
+            applied = await call(
+                "apply_data_type", session_id=sid, address=type_address,
+                data_type_path="/MCP/MCPHeader",
+            )
+            assert applied["type"]["name"] == "MCPHeader", applied
+            inspected = await call("get_data_at", session_id=sid, address=type_address)
+            assert inspected["type"]["path"] == "/MCP/MCPHeader", inspected
+            assert any(item["name"] == "magic" for item in inspected["components"]), inspected
+            assert any(item["name"] == "MCPHeader" for item in (
+                await call("list_data_types", session_id=sid, query="MCPHeader")
+            )["items"])
+
+            main_function = next(
+                item for item in (await call("list_functions", session_id=sid, query="main"))["items"]
+                if item["name"] == "main"
+            )
+            graph = await call(
+                "get_call_graph", session_id=sid, address=main_function["address"],
+                direction="callees", max_depth=2,
+            )
+            graph_names = {node["name"] for node in graph["nodes"]}
+            assert {"main", "middle", "leaf"}.issubset(graph_names), graph
+            await call("close_session", session_id=sid, save=False)
+
+    summary = {"checks": checks, "calls": len(checks), "artifact_directory": str(scratch), "passed": True}
+    (scratch / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

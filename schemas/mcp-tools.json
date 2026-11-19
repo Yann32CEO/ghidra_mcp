@@ -1,0 +1,1945 @@
+[
+  {
+    "name": "list_instances",
+    "description": "Discover authenticated GUI and headless bridges owned by this local user.",
+    "inputSchema": {
+      "properties": {},
+      "title": "list_instancesArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_programs",
+    "description": "List open programs and their stable IDs in one Ghidra instance.",
+    "inputSchema": {
+      "properties": {
+        "instance_id": {
+          "title": "Instance Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance_id"
+      ],
+      "title": "list_programsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "open_session",
+    "description": "Bind a session to an explicit open program, independent of GUI tab switching.",
+    "inputSchema": {
+      "properties": {
+        "instance_id": {
+          "title": "Instance Id",
+          "type": "string"
+        },
+        "program_id": {
+          "title": "Program Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance_id",
+        "program_id"
+      ],
+      "title": "open_sessionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "close_session",
+    "description": "Detach a session; stop its owned headless worker if last attachment. save=False discards unsaved headless edits.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "save": {
+          "default": false,
+          "title": "Save",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "close_sessionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_program_info",
+    "description": "Return architecture, compiler, format, image base, hash, function count and revision.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "get_program_infoArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_functions",
+    "description": "List functions by case-insensitive name substring, with offset pagination.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "list_functionsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_function",
+    "description": "Get the containing function, its signature, entry address and size.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_functionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "decompile_function",
+    "description": "Decompile the function containing address, with bounded time and output.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "max_chars": {
+          "default": 32000,
+          "maximum": 200000,
+          "minimum": 1,
+          "title": "Max Chars",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "decompile_functionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_disassembly",
+    "description": "Return existing listing instructions, explicitly reporting skipped gaps. Undefined bytes are not decoded; use decode_instructions for an independent preview.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_disassemblyArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "search_strings",
+    "description": "Search Ghidra's defined strings by case-insensitive substring; not a raw byte scan.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "search_stringsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_xrefs",
+    "description": "Return references to/from one exact address, including the source function where known.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "direction": {
+          "default": "to",
+          "enum": [
+            "to",
+            "from"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_xrefsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_function_context",
+    "description": "Get pseudocode, signature, direct callers/callees and referenced strings in one bounded result.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "max_chars": {
+          "default": 32000,
+          "maximum": 200000,
+          "minimum": 1,
+          "title": "Max Chars",
+          "type": "integer"
+        },
+        "context_limit": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Context Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_function_contextArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_call_graph",
+    "description": "Traverse a bounded static call graph from the containing function using direct call references.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "direction": {
+          "default": "callees",
+          "enum": [
+            "callees",
+            "callers",
+            "both"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "max_depth": {
+          "default": 2,
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_nodes": {
+          "default": 100,
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "max_edges": {
+          "default": 500,
+          "maximum": 2000,
+          "minimum": 1,
+          "title": "Max Edges",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_call_graphArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "rename_function",
+    "description": "Transactionally rename the containing function; explicit save persists the change.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "name"
+      ],
+      "title": "rename_functionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "rename_symbol",
+    "description": "Rename the primary symbol at an address or create a label if none exists.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "name"
+      ],
+      "title": "rename_symbolArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "set_comment",
+    "description": "Set a listing comment transactionally. An empty comment clears it.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "comment": {
+          "maxLength": 32000,
+          "title": "Comment",
+          "type": "string"
+        },
+        "comment_type": {
+          "default": "EOL",
+          "enum": [
+            "EOL",
+            "PRE",
+            "POST",
+            "PLATE",
+            "REPEATABLE"
+          ],
+          "title": "Comment Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "comment"
+      ],
+      "title": "set_commentArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "save_program",
+    "description": "Explicitly persist program analysis and edits to the Ghidra project.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "save_programArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_current_location",
+    "description": "Read the current cursor address; requires the session program to be the active GUI tab.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "get_current_locationArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_selection",
+    "description": "Read address ranges selected in the active GUI program. Unsupported headlessly.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "get_selectionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "navigate_to",
+    "description": "Navigate the GUI to an address in this session's program. Unsupported headlessly.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "navigate_toArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "import_binary",
+    "description": "Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary.",
+    "inputSchema": {
+      "properties": {
+        "binary_path": {
+          "title": "Binary Path",
+          "type": "string"
+        },
+        "analyze": {
+          "default": true,
+          "title": "Analyze",
+          "type": "boolean"
+        },
+        "language_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language Id"
+        },
+        "compiler_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compiler Id"
+        }
+      },
+      "required": [
+        "binary_path"
+      ],
+      "title": "import_binaryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "start_analysis",
+    "description": "Schedule Ghidra auto-analysis; returns a job ID. Analysis modifies the program.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "start_analysisArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_job",
+    "description": "Read import/analysis progress and result, including any ready headless session.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "get_jobArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "cancel_job",
+    "description": "Cancel import or request cooperative cancellation of Java analysis. Partial analysis may remain.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "cancel_jobArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_memory_map",
+    "description": "List memory blocks, inclusive address ranges, initialization and R/W/X permissions.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "get_memory_mapArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_memory",
+    "description": "Read raw bytes independently of instruction/function definitions. Stops at block boundary and reports partial reads.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "length": {
+          "default": 256,
+          "maximum": 65536,
+          "minimum": 1,
+          "title": "Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "read_memoryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "search_memory",
+    "description": "Search initialized memory for exact or masked bytes. Optionally bound the scan to one memory block range.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "pattern_hex": {
+          "maxLength": 512,
+          "minLength": 2,
+          "pattern": "^(?:[0-9a-fA-F]{2})+$",
+          "title": "Pattern Hex",
+          "type": "string"
+        },
+        "mask_hex": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 2,
+              "pattern": "^(?:[0-9a-fA-F]{2})+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mask Hex"
+        },
+        "start_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Address"
+        },
+        "end_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Address"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "pattern_hex"
+      ],
+      "title": "search_memoryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "patch_memory",
+    "description": "Patch up to 4096 bytes in initialized memory with an expected-bytes guard. Aligned listing units in the range are cleared; save_program persists the patch.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "expected_hex": {
+          "maxLength": 8192,
+          "minLength": 2,
+          "pattern": "^(?:[0-9a-fA-F]{2})+$",
+          "title": "Expected Hex",
+          "type": "string"
+        },
+        "patch_hex": {
+          "maxLength": 8192,
+          "minLength": 2,
+          "pattern": "^(?:[0-9a-fA-F]{2})+$",
+          "title": "Patch Hex",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "expected_hex",
+        "patch_hex"
+      ],
+      "title": "patch_memoryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_data_types",
+    "description": "List program datatypes with full paths, size and kind, filtered by name or path.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "list_data_typesArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_data_at",
+    "description": "Inspect defined data at an address, including bounded top-level structure components.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "component_limit": {
+          "default": 64,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Component Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_data_atArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_structure",
+    "description": "Create a fixed-layout structure in the program's /MCP category from existing fixed-size datatypes.",
+    "inputSchema": {
+      "$defs": {
+        "StructureField": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "maximum": 1048575,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "data_type_path": {
+              "maxLength": 1024,
+              "minLength": 2,
+              "title": "Data Type Path",
+              "type": "string"
+            },
+            "comment": {
+              "default": "",
+              "maxLength": 1024,
+              "title": "Comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "offset",
+            "name",
+            "data_type_path"
+          ],
+          "title": "StructureField",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/StructureField"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "length": {
+          "default": 0,
+          "maximum": 1048576,
+          "minimum": 0,
+          "title": "Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "fields"
+      ],
+      "title": "create_structureArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "apply_data_type",
+    "description": "Apply a fixed-size existing datatype at an initialized address. Conflicting listing units must be cleared first.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "data_type_path": {
+          "maxLength": 1024,
+          "minLength": 2,
+          "title": "Data Type Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "data_type_path"
+      ],
+      "title": "apply_data_typeArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "decode_instructions",
+    "description": "Preview linear decoding at any initialized address, including undefined bytes and bytes after terminators. Does not modify the program or prove reachability; reports decode failures without skipping bytes.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 4096,
+          "maximum": 65536,
+          "minimum": 1,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "decode_instructionsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "clear_listing",
+    "description": "Clear code/data definitions and their references in an explicit inclusive range (max 1 MiB). Preserves bytes, functions and processor context. Rejects ranges cutting defined units; save explicitly.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        },
+        "end": {
+          "title": "End",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "start",
+        "end"
+      ],
+      "title": "clear_listingArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "disassemble_range",
+    "description": "Define instructions linearly across an explicit inclusive range (max 65536 bytes), including past terminators. Does not clear conflicting data or follow branches; failure rolls back the entire operation.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        },
+        "end": {
+          "title": "End",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "start",
+        "end"
+      ],
+      "title": "disassemble_rangeArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_function",
+    "description": "Create a function at an exact defined instruction entry with explicit inclusive body ranges (max 1 MiB). Rejects overlaps; useful for separately decompiling a previously undefined code tail.",
+    "inputSchema": {
+      "$defs": {
+        "AddressRange": {
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "title": "Start",
+              "type": "string"
+            },
+            "end": {
+              "title": "End",
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "title": "AddressRange",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "ranges": {
+          "items": {
+            "$ref": "#/$defs/AddressRange"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Ranges",
+          "type": "array"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "ranges"
+      ],
+      "title": "create_functionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "set_function_body",
+    "description": "Replace a function's body using explicit inclusive ranges at its exact entry. Rejects overlaps. Body membership alone does not establish execution past a trap/terminator.",
+    "inputSchema": {
+      "$defs": {
+        "AddressRange": {
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "title": "Start",
+              "type": "string"
+            },
+            "end": {
+              "title": "End",
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "title": "AddressRange",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "ranges": {
+          "items": {
+            "$ref": "#/$defs/AddressRange"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Ranges",
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "address",
+        "ranges"
+      ],
+      "title": "set_function_bodyArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "set_instruction_flow",
+    "description": "Explicitly override analysis flow metadata at one defined instruction, without patching bytes. Set a fallthrough target or clear it; use flow_override=NONE to reset a flow override. Requires evidence about real control flow; exception behavior is not inferred automatically.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "flow_override": {
+          "anyOf": [
+            {
+              "enum": [
+                "NONE",
+                "BRANCH",
+                "CALL",
+                "CALL_RETURN",
+                "RETURN"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flow Override"
+        },
+        "fallthrough": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallthrough"
+        },
+        "clear_fallthrough": {
+          "default": false,
+          "title": "Clear Fallthrough",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "set_instruction_flowArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_launch",
+    "description": "Launch a native Linux ELF snapshot under radare2, stopped at loader/entry. stdin_hex supplies exact bytes and EOF (no newline added). Executes target code; not sandboxed. Independent of Ghidra sessions; snapshots change $ORIGIN. Optional argv excludes argv[0].",
+    "inputSchema": {
+      "properties": {
+        "binary_path": {
+          "title": "Binary Path",
+          "type": "string"
+        },
+        "stdin_hex": {
+          "default": "",
+          "maxLength": 2097152,
+          "pattern": "^(?:[0-9a-fA-F]{2})*$",
+          "title": "Stdin Hex",
+          "type": "string"
+        },
+        "argv": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argv"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        }
+      },
+      "required": [
+        "binary_path"
+      ],
+      "title": "debug_launchArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "debug_list_sessions",
+    "description": "List debugger sessions owned by this MCP server, with cached execution state.",
+    "inputSchema": {
+      "properties": {},
+      "title": "debug_list_sessionsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_status",
+    "description": "Return live debugger stop state/registers, or cached state while running. Separate from Ghidra's static database.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_statusArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_set_breakpoint",
+    "description": "Set an execution breakpoint at a literal runtime hexadecimal address. Hardware is default and does not patch code. Software breakpoints change process code bytes; hardware slots are limited.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "kind": {
+          "default": "hardware",
+          "enum": [
+            "hardware",
+            "software"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id",
+        "address"
+      ],
+      "title": "debug_set_breakpointArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_remove_breakpoint",
+    "description": "Remove a debugger execution breakpoint at an exact runtime address.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id",
+        "address"
+      ],
+      "title": "debug_remove_breakpointArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_continue",
+    "description": "Resume until a breakpoint, signal, exit or deadline. Deadline sends SIGINT and returns the resulting stop; failure to stop closes the session. Returns within timeout plus bounded recovery.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 10,
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_continueArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "debug_step",
+    "description": "Single-step one to 100 machine instructions, with the same deadline handling as debug_continue.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "count": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 10,
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_stepArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "debug_interrupt",
+    "description": "Send SIGINT to this session's running inferior without waiting for its command lock. Poll debug_status for its stop.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_interruptArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_read_registers",
+    "description": "Read live registers from a stopped process; values are hexadecimal strings.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_read_registersArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_read_memory",
+    "description": "Read live process memory at a literal runtime hexadecimal address. Stops at readable mapping boundary, reports partial reads. Does not read the static Ghidra image.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "length": {
+          "default": 64,
+          "maximum": 65536,
+          "minimum": 1,
+          "title": "Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "debug_session_id",
+        "address"
+      ],
+      "title": "debug_read_memoryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_write_memory",
+    "description": "Write up to 4096 bytes in a writable target mapping while stopped, guarded by expected_hex and verified afterward.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "expected_hex": {
+          "maxLength": 8192,
+          "minLength": 2,
+          "pattern": "^(?:[0-9a-fA-F]{2})+$",
+          "title": "Expected Hex",
+          "type": "string"
+        },
+        "patch_hex": {
+          "maxLength": 8192,
+          "minLength": 2,
+          "pattern": "^(?:[0-9a-fA-F]{2})+$",
+          "title": "Patch Hex",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id",
+        "address",
+        "expected_hex",
+        "patch_hex"
+      ],
+      "title": "debug_write_memoryArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_write_register",
+    "description": "Set an available register on a stopped target, guarded by its expected current value and verified afterward.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "register": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "title": "Register",
+          "type": "string"
+        },
+        "expected_value_hex": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^(?:0x)?[0-9a-fA-F]+$",
+          "title": "Expected Value Hex",
+          "type": "string"
+        },
+        "value_hex": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^(?:0x)?[0-9a-fA-F]+$",
+          "title": "Value Hex",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id",
+        "register",
+        "expected_value_hex",
+        "value_hex"
+      ],
+      "title": "debug_write_registerArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_get_memory_map",
+    "description": "List a stopped process's runtime mappings, including PIE/ASLR module addresses.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_get_memory_mapArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_read_output",
+    "description": "Read a bounded page of captured target stdout/stderr as exact hex plus readable text; available during execution and after exit.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        },
+        "stream": {
+          "default": "stdout",
+          "enum": [
+            "stdout",
+            "stderr"
+          ],
+          "title": "Stream",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "length": {
+          "default": 4096,
+          "maximum": 65536,
+          "minimum": 1,
+          "title": "Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_read_outputArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "debug_close_session",
+    "description": "Terminate this owned inferior and debugger, release the session slot; retain private input/output artifacts.",
+    "inputSchema": {
+      "properties": {
+        "debug_session_id": {
+          "title": "Debug Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debug_session_id"
+      ],
+      "title": "debug_close_sessionArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  }
+]
