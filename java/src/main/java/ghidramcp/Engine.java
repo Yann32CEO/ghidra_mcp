@@ -292,6 +292,7 @@ public class Engine {
 
     private JsonObject externalSymbols(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
+        if (limit == 0) throw new BridgeException("INVALID_ARGUMENT", "limit must be 1..1000");
         String query = str(args, "query", "").toLowerCase(Locale.ROOT);
         String library = str(args, "library", "");
         ExternalManager manager = p.getExternalManager();

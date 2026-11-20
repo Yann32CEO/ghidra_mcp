@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+from ghidra_mcp.backend import BridgeClient, BridgeError
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -96,6 +97,17 @@ async def main():
 
             externals = await call("list_external_symbols", session_id=sid, query="STRCMP")
             external = next(item for item in externals["items"] if item["name"] == "strcmp")
+            # Exercise Java validation directly because the MCP schema rejects zero first.
+            descriptor = scratch / "runtime" / f"{bridge['instance_id']}.json"
+            direct = BridgeClient(json.loads(descriptor.read_text()))
+            try:
+                await direct.call("list_external_symbols", externals["program_id"], {"query": "strcmp", "limit": 0})
+            except BridgeError as exc:
+                assert exc.code == "INVALID_ARGUMENT", exc
+            else:
+                raise AssertionError("Java bridge accepted limit=0")
+            finally:
+                await direct.close()
             page = await call("list_external_symbols", session_id=sid, limit=1)
             assert page["truncated"] and page["next_offset"] == 1, page
             second = await call("list_external_symbols", session_id=sid, limit=1, offset=1)
