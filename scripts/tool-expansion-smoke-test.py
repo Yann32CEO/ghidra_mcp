@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+from ghidra_mcp.backend import BridgeClient, BridgeError
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -29,8 +30,14 @@ async def main():
     scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-tools-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     fixture = scratch / "tool-fixture"
+    nested_import = scratch / "nested-import.o"
     subprocess.run(
-        ["gcc", "-g", "-O0", "-fno-pie", "-no-pie", str(ROOT / "tests/tool_fixture.c"), "-o", str(fixture)],
+        ["g++", "-c", str(ROOT / "tests/nested_import_fixture.cpp"), "-o", str(nested_import)],
+        check=True,
+    )
+    subprocess.run(
+        ["gcc", "-g", "-O0", "-fno-pie", "-no-pie", str(ROOT / "tests/tool_fixture.c"),
+         str(nested_import), "-lstdc++", "-o", str(fixture)],
         check=True,
     )
     archive = max((ROOT / "java/dist").glob("*.zip"), key=lambda path: path.stat().st_mtime)
@@ -52,7 +59,7 @@ async def main():
         async with ClientSession(read, write) as client:
             await client.initialize()
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert len(names) == 53, sorted(names)
+            assert len(names) == 55, sorted(names)
             for required in {
                 "search_memory", "patch_memory", "list_data_types", "get_data_at",
                 "create_structure", "apply_data_type", "get_call_graph",
@@ -83,10 +90,57 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.3.1", bridge
-            assert {"memory_search", "memory_patch", "types", "call_graph"}.issubset(
+            assert bridge["bridge_version"] == "0.4.0", bridge
+            assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
+
+            externals = await call("list_external_symbols", session_id=sid, query="STRCMP")
+            external = next(item for item in externals["items"] if item["name"] == "strcmp")
+            # Exercise Java validation directly because the MCP schema rejects zero first.
+            descriptor = scratch / "runtime" / f"{bridge['instance_id']}.json"
+            direct = BridgeClient(json.loads(descriptor.read_text()))
+            try:
+                await direct.call("list_external_symbols", externals["program_id"], {"query": "strcmp", "limit": 0})
+            except BridgeError as exc:
+                assert exc.code == "INVALID_ARGUMENT", exc
+            else:
+                raise AssertionError("Java bridge accepted limit=0")
+            finally:
+                await direct.close()
+            page = await call("list_external_symbols", session_id=sid, limit=1)
+            assert page["truncated"] and page["next_offset"] == 1, page
+            second = await call("list_external_symbols", session_id=sid, limit=1, offset=1)
+            assert second["items"][0]["address"] != page["items"][0]["address"], second
+            filtered = await call(
+                "list_external_symbols", session_id=sid, library=external["library"], query="strcmp",
+            )
+            assert external in filtered["items"], filtered
+            nested = await call("list_external_symbols", session_id=sid, query="terminate")
+            assert any(item["qualified_name"].endswith("::std::terminate") for item in nested["items"]), nested
+            pending = [*external["thunk_addresses"], external["address"]]
+            seen = set()
+            caller = None
+            while pending and len(seen) < 32 and caller is None:
+                address = pending.pop()
+                if address in seen:
+                    continue
+                seen.add(address)
+                refs = await call("get_xrefs", session_id=sid, address=address)
+                for ref in refs["items"]:
+                    owner = ref.get("function")
+                    if owner and owner["name"] == "main":
+                        caller = ref["from"]
+                        break
+                    pending.append(owner["address"] if owner else ref["from"])
+            assert caller, (external, seen)
+            cfg = await call("get_function_cfg", session_id=sid, address=caller)
+            starts = {block["start"] for block in cfg["blocks"]}
+            assert cfg["function"] in starts and not cfg["truncated"], cfg
+            assert any(sum(edge["from"] == start for edge in cfg["edges"]) == 2 for start in starts), cfg
+            assert all(edge["to"] in starts for edge in cfg["edges"] if edge.get("in_function")), cfg
+            small = await call("get_function_cfg", session_id=sid, address=caller, max_blocks=1)
+            assert len(small["blocks"]) == 1 and small["truncated"], small
 
             patch_bytes = (await call(
                 "search_memory", session_id=sid, pattern_hex="deadbeef", limit=10
@@ -153,6 +207,11 @@ async def main():
                 await call("list_data_types", session_id=sid, query="MCPHeader")
             )["items"])
 
+            jump = (await call("list_functions", session_id=sid, query="unresolved_jump"))["items"][0]
+            jump_cfg = await call("get_function_cfg", session_id=sid, address=jump["address"])
+            unresolved = [edge for edge in jump_cfg["edges"] if edge["unresolved"]]
+            assert len(unresolved) == 1 and unresolved[0]["in_function"] is False, jump_cfg
+
             main_function = next(
                 item for item in (await call("list_functions", session_id=sid, query="main"))["items"]
                 if item["name"] == "main"
@@ -163,6 +222,36 @@ async def main():
             )
             graph_names = {node["name"] for node in graph["nodes"]}
             assert {"main", "middle", "leaf"}.issubset(graph_names), graph
+            entry = main_function["address"]
+            insns = (await call("get_disassembly", session_id=sid, address=entry, limit=4))["items"]
+            # Keep two straight-line instructions separated by a hole, before main's first branch.
+            kept = [insns[0], insns[2]]
+            ranges = [
+                {"start": insn["address"], "end": plus(insn["address"], len(bytes.fromhex(insn["bytes"])) - 1)}
+                for insn in kept
+            ]
+            await call("set_function_body", session_id=sid, address=entry, ranges=ranges)
+            clipped = await call("get_function_cfg", session_id=sid, address=entry)
+            assert not clipped["truncated"], clipped
+            assert [(b["start"], b["end"], b["flow_type"]) for b in clipped["blocks"]] == [
+                (r["start"], r["end"], insn["flow_type"]) for r, insn in zip(ranges, kept, strict=True)
+            ], clipped
+            assert [(e["from"], e["to"], e["in_function"]) for e in clipped["edges"]] == [
+                (insn["address"], insn["fallthrough"], False) for insn in kept
+            ], clipped
+            limited = await call("get_function_cfg", session_id=sid, address=entry, max_blocks=1)
+            assert limited["truncated"] and limited["blocks"] == clipped["blocks"][:1], limited
+            # Retaining the branch at the other end must preserve both of its original exits.
+            original = next(b for b in cfg["blocks"] if b["start"] == entry)
+            listing = (await call("get_disassembly", session_id=sid, address=entry, limit=32))["items"]
+            branch = next(i for i in listing if plus(i["address"], len(bytes.fromhex(i["bytes"])) - 1) == original["end"])
+            await call("set_function_body", session_id=sid, address=entry, ranges=[
+                ranges[0], {"start": branch["address"], "end": original["end"]},
+            ])
+            tail = await call("get_function_cfg", session_id=sid, address=entry)
+            assert {(e["type"], e["to"]) for e in tail["edges"] if e["from"] == branch["address"]} == {
+                (e["type"], e["to"]) for e in cfg["edges"] if e["from"] == entry
+            }, tail
             await call("close_session", session_id=sid, save=False)
 
     summary = {"checks": checks, "calls": len(checks), "artifact_directory": str(scratch), "passed": True}

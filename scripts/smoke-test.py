@@ -31,7 +31,7 @@ async def main():
         async with ClientSession(read, write) as client:
             await client.initialize()
             tools = await client.list_tools()
-            assert len(tools.tools) == 53
+            assert len(tools.tools) == 55
 
             async def call(tool_name, **args):
                 result = await client.call_tool(tool_name, args)

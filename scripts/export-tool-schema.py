@@ -25,8 +25,8 @@ async def main():
             await client.initialize()
             result = await client.list_tools()
     tools = [tool.model_dump(mode="json", exclude_none=True) for tool in result.tools]
-    if len(tools) != 53:
-        raise SystemExit(f"Expected 53 tools, received {len(tools)}")
+    if len(tools) != 55:
+        raise SystemExit(f"Expected 55 tools, received {len(tools)}")
     target = ROOT / "schemas/mcp-tools.json"
     target.write_text(json.dumps(tools, indent=2) + "\n")
     print(f"Wrote {len(tools)} tool schemas to {target}")

@@ -5,6 +5,7 @@ import com.google.gson.*;
 import ghidra.app.decompiler.*;
 import ghidra.program.flatapi.FlatProgramAPI;
 import ghidra.program.model.address.*;
+import ghidra.program.model.block.*;
 import ghidra.program.model.data.StringDataInstance;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.symbol.*;
@@ -57,9 +58,12 @@ public class Engine {
             "revision", p.getModificationNumber(), "project_path", p.getDomainFile().getPathname());
     }
     public Address parse(Program p, String value) {
+        return parse(p, value, false);
+    }
+    private Address parse(Program p, String value, boolean allowExternal) {
         try {
             Address a = p.getAddressFactory().getAddress(value);
-            if (a != null && p.getMemory().contains(a)) return a;
+            if (a != null && (p.getMemory().contains(a) || (allowExternal && a.isExternalAddress()))) return a;
         } catch (RuntimeException ignored) { }
         throw new BridgeException("INVALID_ADDRESS", "Address is not mapped: " + value);
     }
@@ -145,6 +149,8 @@ public class Engine {
             case "search_strings": out = strings(p, args, monitor); break;
             case "get_xrefs": out = xrefs(p, args, monitor); break;
             case "get_function_context": out = context(p, args, monitor); break;
+            case "get_function_cfg": out = functionCfg(p, args, monitor); break;
+            case "list_external_symbols": out = externalSymbols(p, args, monitor); break;
             case "get_call_graph": out = callGraph(p, args, monitor); break;
             case "rename_function": {
                 Function f = function(p, args); String old = f.getName();
@@ -235,7 +241,7 @@ public class Engine {
             "type", r.getReferenceType().toString(), "function", owner == null ? null : functionInfo(owner));
     }
     private JsonObject xrefs(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
-        Address a = parse(p, required(args, "address"));
+        Address a = parse(p, required(args, "address"), true);
         String direction = str(args, "direction", "to");
         Iterator<Reference> it;
         if (direction.equals("to")) it = p.getReferenceManager().getReferencesTo(a);
@@ -282,6 +288,107 @@ public class Engine {
         out.addProperty("context_truncated", truncated);
         out.addProperty("call_resolution", "static direct references; indirect calls may be unresolved");
         return out;
+    }
+
+    private JsonObject externalSymbols(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
+        int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
+        if (limit == 0) throw new BridgeException("INVALID_ARGUMENT", "limit must be 1..1000");
+        String query = str(args, "query", "").toLowerCase(Locale.ROOT);
+        String library = str(args, "library", "");
+        ExternalManager manager = p.getExternalManager();
+        SymbolIterator symbols = p.getSymbolTable().getExternalSymbols();
+        JsonArray rows = new JsonArray();
+        int matched = 0;
+        while (symbols.hasNext()) {
+            monitor.checkCancelled();
+            Symbol symbol = symbols.next();
+            ExternalLocation loc = manager.getExternalLocation(symbol);
+            if (loc == null) continue;
+            String name = loc.getLibraryName();
+            if (!library.isEmpty() && !library.equals(name)) continue;
+            if (!loc.getLabel().toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (matched++ < offset) continue;
+            if (rows.size() == limit) return page(rows, offset, true);
+            Function external = loc.getFunction();
+            Address[] thunks = external == null ? null : external.getFunctionThunkAddresses(true);
+            JsonArray thunkAddresses = new JsonArray();
+            if (thunks != null) {
+                for (int i = 0; i < Math.min(32, thunks.length); i++) thunkAddresses.add(address(thunks[i]));
+            }
+            rows.add(obj("thunk_addresses", thunkAddresses, "thunks_truncated", thunks != null && thunks.length > 32,
+                "name", loc.getLabel(), "qualified_name", symbol.getName(true), "library", name,
+                "address", address(loc.getExternalSpaceAddress()), "is_function", loc.isFunction()));
+        }
+        return page(rows, offset, false);
+    }
+
+    private JsonObject functionCfg(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
+        Function f = function(p, args);
+        int blockLimit = number(args, "max_blocks", 100, 500);
+        int edgeLimit = number(args, "max_edges", 500, 2000);
+        AddressSetView body = f.getBody();
+        CodeBlockIterator blocks = new BasicBlockModel(p, true).getCodeBlocksContaining(body, monitor);
+        JsonArray nodes = new JsonArray(), edges = new JsonArray();
+        boolean truncated = false;
+        while (blocks.hasNext()) {
+            monitor.checkCancelled();
+            CodeBlock block = blocks.next();
+            for (AddressRange range : block.intersect(body)) {
+                if (nodes.size() == blockLimit)
+                    return obj("function", address(f.getEntryPoint()), "blocks", nodes, "edges", edges, "truncated", true);
+                truncated |= appendCfgRange(p, body, block, range, nodes, edges, edgeLimit, monitor);
+            }
+        }
+        return obj("function", address(f.getEntryPoint()), "blocks", nodes, "edges", edges, "truncated", truncated);
+    }
+
+    private boolean appendCfgRange(Program p, AddressSetView body, CodeBlock block, AddressRange range,
+            JsonArray nodes, JsonArray edges, int edgeLimit, TaskMonitor monitor) throws Exception {
+        monitor.checkCancelled();
+        String start = address(range.getMinAddress());
+        Address end = range.getMaxAddress();
+        Instruction last = p.getListing().getInstructionContaining(end);
+        boolean complete = last != null && range.contains(last.getMinAddress()) && end.equals(last.getMaxAddress());
+        // Ghidra attributes a delayed branch to the instruction before its delay slots.
+        Instruction exit = last;
+        while (exit != null && exit.isInDelaySlot()) {
+            Address previous = exit.getFallFrom();
+            exit = previous == null ? null : p.getListing().getInstructionAt(previous);
+        }
+        boolean hasExit = complete && exit != null && range.contains(exit.getMinAddress());
+        boolean modelExit = end.equals(block.getMaxAddress());
+        FlowType flow = !hasExit ? RefType.INVALID : modelExit ? block.getFlowType() : exit.getFlowType();
+        nodes.add(obj("start", start, "end", address(end), "flow_type", flow.toString()));
+
+        // A body boundary inside a straight-line block creates a new fallthrough edge.
+        if (!modelExit && (!hasExit || !flow.isJump() && !flow.isTerminal())) {
+            Address target = hasExit ? exit.getFallThrough() : null;
+            if (target == null) return false;
+            if (edges.size() == edgeLimit) return true;
+            edges.add(obj("from", start, "to", address(target), "type", RefType.FALL_THROUGH.toString(),
+                "in_function", body.contains(target), "unresolved", false));
+            return false;
+        }
+
+        CodeBlockReferenceIterator refs = block.getDestinations(monitor);
+        boolean resolvedJump = false;
+        while (refs.hasNext()) {
+            monitor.checkCancelled();
+            CodeBlockReference ref = refs.next();
+            FlowType type = ref.getFlowType();
+            if (!type.isJump() && !type.isFallthrough()) continue;
+            if (!range.contains(ref.getReferent())) continue;
+            if (edges.size() == edgeLimit) return true;
+            Address target = ref.getReference();
+            resolvedJump |= type.isJump() && target != null;
+            edges.add(obj("from", start, "to", address(target), "type", type.toString(),
+                "in_function", target != null && body.contains(target), "unresolved", target == null));
+        }
+        if (flow.isComputed() && flow.isJump() && !resolvedJump) {
+            if (edges.size() == edgeLimit) return true;
+            edges.add(obj("from", start, "to", null, "type", flow.toString(), "in_function", false, "unresolved", true));
+        }
+        return false;
     }
 
     private record CallEdge(Address from, Address to, Address site, String type) {}

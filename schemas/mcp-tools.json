@@ -395,6 +395,93 @@
     }
   },
   {
+    "name": "list_external_symbols",
+    "description": "List known external symbols by name substring and optional exact library. Use address with get_xrefs.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "library": {
+          "default": "",
+          "title": "Library",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "list_external_symbolsArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_function_cfg",
+    "description": "Return basic blocks and static flow edges for the function containing address.",
+    "inputSchema": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "max_blocks": {
+          "default": 100,
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Max Blocks",
+          "type": "integer"
+        },
+        "max_edges": {
+          "default": 500,
+          "maximum": 2000,
+          "minimum": 1,
+          "title": "Max Edges",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "address"
+      ],
+      "title": "get_function_cfgArguments",
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "get_call_graph",
     "description": "Traverse a bounded static call graph from the containing function using direct call references.",
     "inputSchema": {

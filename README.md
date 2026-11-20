@@ -1,6 +1,6 @@
 # Ghidra MCP
 
-Use Ghidra from a local MCP client to decompile functions, trace callers, search memory and edit a program database. The Python stdio server exposes 53 tools and connects to Ghidra's GUI or a managed headless worker. Native Linux debugging uses radare2.
+Use Ghidra from a local MCP client to decompile functions, trace callers, search memory and edit a program database. The Python stdio server exposes 55 tools and connects to Ghidra's GUI or a managed headless worker. Native Linux debugging uses radare2.
 
 ## Architecture
 
@@ -74,7 +74,7 @@ For a headless session, call `import_binary` with the absolute path to a local b
 | --- | --- |
 | Sessions | `list_instances`, `list_programs`, `open_session`, `close_session` |
 | Program/functions | `get_program_info`, `list_functions`, `get_function` |
-| Inspection | `decompile_function`, `get_disassembly`, `search_strings`, `get_xrefs`, `get_function_context`, `get_call_graph` |
+| Inspection | `decompile_function`, `get_disassembly`, `search_strings`, `get_xrefs`, `get_function_cfg`, `list_external_symbols`, `get_function_context`, `get_call_graph` |
 | Memory/decoding | `get_memory_map`, `read_memory`, `search_memory`, `decode_instructions`, `patch_memory` |
 | Analysis repair | `clear_listing`, `disassemble_range`, `create_function`, `set_function_body`, `set_instruction_flow` |
 | Datatypes | `list_data_types`, `get_data_at`, `create_structure`, `apply_data_type` |
@@ -85,6 +85,10 @@ For a headless session, call `import_binary` with the absolute path to a local b
 All program operations take `session_id`. Addresses are strings such as `ram:00401136`. Function tools accept an address within a function; xrefs address one exact location. Paginated tools return `next_offset`; disassembly returns `next_address`. Revisions identify the program state when a result was produced. Repeated offset queries across intervening edits are not a consistent snapshot.
 
 `get_function_context` combines pseudocode, a signature, direct callers/callees, and referenced defined strings. Output is bounded. Indirect calls and computed string references may be unresolved. `search_strings` searches Ghidra-defined strings, not arbitrary raw bytes.
+
+`list_external_symbols` lists Ghidra's external functions and data. Filter by case-insensitive name substring or exact library, then pass a result's external address or one of its mapped `thunk_addresses` to `get_xrefs`. References can lead through a pointer or thunk before reaching a caller.
+
+`get_function_cfg` accepts any address inside a function and returns Ghidra basic blocks with inclusive bounds and static jump and fallthrough edges. When a function body covers only part of a basic block, each contiguous range inside the body is reported separately. A fallthrough at a cut can point outside the body. An unresolved computed jump has `unresolved: true`. An edge can lead outside the function or beyond the returned block limit. Check `truncated` when using block and edge limits.
 
 `get_call_graph` walks direct call references from the containing function, with depth and node/edge limits. Indirect calls may be absent. `search_memory` scans initialized bytes for an exact pattern or a mask; optional start/end addresses must lie in one initialized memory block. `patch_memory` is a guarded database edit: the expected bytes must match, the range must be initialized, and the patch is limited to 4096 bytes. It clears aligned listing units in that range, then you can decode or disassemble the changed bytes. Patches remain unsaved until `save_program`.
 
