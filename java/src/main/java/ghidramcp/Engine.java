@@ -386,7 +386,7 @@ public class Engine {
         }
         if (flow.isComputed() && flow.isJump() && !resolvedJump) {
             if (edges.size() == edgeLimit) return true;
-            edges.add(obj("from", start, "to", null, "type", flow.toString(), "unresolved", true));
+            edges.add(obj("from", start, "to", null, "type", flow.toString(), "in_function", false, "unresolved", true));
         }
         return false;
     }

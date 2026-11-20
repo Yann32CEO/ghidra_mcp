@@ -207,6 +207,11 @@ async def main():
                 await call("list_data_types", session_id=sid, query="MCPHeader")
             )["items"])
 
+            jump = (await call("list_functions", session_id=sid, query="unresolved_jump"))["items"][0]
+            jump_cfg = await call("get_function_cfg", session_id=sid, address=jump["address"])
+            unresolved = [edge for edge in jump_cfg["edges"] if edge["unresolved"]]
+            assert len(unresolved) == 1 and unresolved[0]["in_function"] is False, jump_cfg
+
             main_function = next(
                 item for item in (await call("list_functions", session_id=sid, query="main"))["items"]
                 if item["name"] == "main"

@@ -16,3 +16,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "test") == 0) return middle(mcp_type_fixture[0]);
     return mcp_patch_fixture[0];
 }
+
+void unresolved_jump(void *target) {
+    goto *target;
+}
