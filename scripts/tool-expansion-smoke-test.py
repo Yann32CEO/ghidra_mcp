@@ -217,6 +217,36 @@ async def main():
             )
             graph_names = {node["name"] for node in graph["nodes"]}
             assert {"main", "middle", "leaf"}.issubset(graph_names), graph
+            entry = main_function["address"]
+            insns = (await call("get_disassembly", session_id=sid, address=entry, limit=4))["items"]
+            # Keep two straight-line instructions separated by a hole, before main's first branch.
+            kept = [insns[0], insns[2]]
+            ranges = [
+                {"start": insn["address"], "end": plus(insn["address"], len(bytes.fromhex(insn["bytes"])) - 1)}
+                for insn in kept
+            ]
+            await call("set_function_body", session_id=sid, address=entry, ranges=ranges)
+            clipped = await call("get_function_cfg", session_id=sid, address=entry)
+            assert not clipped["truncated"], clipped
+            assert [(b["start"], b["end"], b["flow_type"]) for b in clipped["blocks"]] == [
+                (r["start"], r["end"], insn["flow_type"]) for r, insn in zip(ranges, kept, strict=True)
+            ], clipped
+            assert [(e["from"], e["to"], e["in_function"]) for e in clipped["edges"]] == [
+                (insn["address"], insn["fallthrough"], False) for insn in kept
+            ], clipped
+            limited = await call("get_function_cfg", session_id=sid, address=entry, max_blocks=1)
+            assert limited["truncated"] and limited["blocks"] == clipped["blocks"][:1], limited
+            # Retaining the branch at the other end must preserve both of its original exits.
+            original = next(b for b in cfg["blocks"] if b["start"] == entry)
+            listing = (await call("get_disassembly", session_id=sid, address=entry, limit=32))["items"]
+            branch = next(i for i in listing if plus(i["address"], len(bytes.fromhex(i["bytes"])) - 1) == original["end"])
+            await call("set_function_body", session_id=sid, address=entry, ranges=[
+                ranges[0], {"start": branch["address"], "end": original["end"]},
+            ])
+            tail = await call("get_function_cfg", session_id=sid, address=entry)
+            assert {(e["type"], e["to"]) for e in tail["edges"] if e["from"] == branch["address"]} == {
+                (e["type"], e["to"]) for e in cfg["edges"] if e["from"] == entry
+            }, tail
             await call("close_session", session_id=sid, save=False)
 
     summary = {"checks": checks, "calls": len(checks), "artifact_directory": str(scratch), "passed": True}

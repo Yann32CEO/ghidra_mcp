@@ -326,36 +326,69 @@ public class Engine {
         Function f = function(p, args);
         int blockLimit = number(args, "max_blocks", 100, 500);
         int edgeLimit = number(args, "max_edges", 500, 2000);
-        CodeBlockIterator blocks = new BasicBlockModel(p, true).getCodeBlocksContaining(f.getBody(), monitor);
+        AddressSetView body = f.getBody();
+        CodeBlockIterator blocks = new BasicBlockModel(p, true).getCodeBlocksContaining(body, monitor);
         JsonArray nodes = new JsonArray(), edges = new JsonArray();
         boolean truncated = false;
         while (blocks.hasNext()) {
             monitor.checkCancelled();
-            if (nodes.size() == blockLimit) { truncated = true; break; }
             CodeBlock block = blocks.next();
-            String start = address(block.getFirstStartAddress());
-            nodes.add(obj("start", start, "end", address(block.getMaxAddress()),
-                "flow_type", block.getFlowType().toString()));
-            CodeBlockReferenceIterator refs = block.getDestinations(monitor);
-            boolean resolvedJump = false;
-            while (refs.hasNext()) {
-                monitor.checkCancelled();
-                CodeBlockReference ref = refs.next();
-                FlowType flow = ref.getFlowType();
-                if (!flow.isJump() && !flow.isFallthrough()) continue;
-                if (edges.size() == edgeLimit) { truncated = true; break; }
-                Address target = ref.getReference();
-                resolvedJump |= flow.isJump() && target != null;
-                edges.add(obj("from", start, "to", address(target), "type", flow.toString(),
-                    "in_function", target != null && f.getBody().contains(target), "unresolved", target == null));
-            }
-            FlowType exit = block.getFlowType();
-            if (exit.isComputed() && exit.isJump() && !resolvedJump) {
-                if (edges.size() == edgeLimit) truncated = true;
-                else edges.add(obj("from", start, "to", null, "type", exit.toString(), "unresolved", true));
+            for (AddressRange range : block.intersect(body)) {
+                if (nodes.size() == blockLimit)
+                    return obj("function", address(f.getEntryPoint()), "blocks", nodes, "edges", edges, "truncated", true);
+                truncated |= appendCfgRange(p, body, block, range, nodes, edges, edgeLimit, monitor);
             }
         }
         return obj("function", address(f.getEntryPoint()), "blocks", nodes, "edges", edges, "truncated", truncated);
+    }
+
+    private boolean appendCfgRange(Program p, AddressSetView body, CodeBlock block, AddressRange range,
+            JsonArray nodes, JsonArray edges, int edgeLimit, TaskMonitor monitor) throws Exception {
+        monitor.checkCancelled();
+        String start = address(range.getMinAddress());
+        Address end = range.getMaxAddress();
+        Instruction last = p.getListing().getInstructionContaining(end);
+        boolean complete = last != null && range.contains(last.getMinAddress()) && end.equals(last.getMaxAddress());
+        // Ghidra attributes a delayed branch to the instruction before its delay slots.
+        Instruction exit = last;
+        while (exit != null && exit.isInDelaySlot()) {
+            Address previous = exit.getFallFrom();
+            exit = previous == null ? null : p.getListing().getInstructionAt(previous);
+        }
+        boolean hasExit = complete && exit != null && range.contains(exit.getMinAddress());
+        boolean modelExit = end.equals(block.getMaxAddress());
+        FlowType flow = !hasExit ? RefType.INVALID : modelExit ? block.getFlowType() : exit.getFlowType();
+        nodes.add(obj("start", start, "end", address(end), "flow_type", flow.toString()));
+
+        // A body boundary inside a straight-line block creates a new fallthrough edge.
+        if (!modelExit && (!hasExit || !flow.isJump() && !flow.isTerminal())) {
+            Address target = hasExit ? exit.getFallThrough() : null;
+            if (target == null) return false;
+            if (edges.size() == edgeLimit) return true;
+            edges.add(obj("from", start, "to", address(target), "type", RefType.FALL_THROUGH.toString(),
+                "in_function", body.contains(target), "unresolved", false));
+            return false;
+        }
+
+        CodeBlockReferenceIterator refs = block.getDestinations(monitor);
+        boolean resolvedJump = false;
+        while (refs.hasNext()) {
+            monitor.checkCancelled();
+            CodeBlockReference ref = refs.next();
+            FlowType type = ref.getFlowType();
+            if (!type.isJump() && !type.isFallthrough()) continue;
+            if (!range.contains(ref.getReferent())) continue;
+            if (edges.size() == edgeLimit) return true;
+            Address target = ref.getReference();
+            resolvedJump |= type.isJump() && target != null;
+            edges.add(obj("from", start, "to", address(target), "type", type.toString(),
+                "in_function", target != null && body.contains(target), "unresolved", target == null));
+        }
+        if (flow.isComputed() && flow.isJump() && !resolvedJump) {
+            if (edges.size() == edgeLimit) return true;
+            edges.add(obj("from", start, "to", null, "type", flow.toString(), "unresolved", true));
+        }
+        return false;
     }
 
     private record CallEdge(Address from, Address to, Address site, String type) {}
