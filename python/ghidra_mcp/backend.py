@@ -27,13 +27,15 @@ REPAIR_OPERATIONS = frozenset(
         "set_instruction_flow",
     }
 )
-BRIDGE_030_OPERATIONS = {
+OPERATION_CAPABILITIES = {
     "search_memory": "memory_search",
     "patch_memory": "memory_patch",
     "list_data_types": "types",
     "get_data_at": "types",
     "create_structure": "types",
     "apply_data_type": "types",
+    "get_function_cfg": "function_cfg",
+    "list_external_symbols": "external_symbols",
     "get_call_graph": "call_graph",
 }
 
@@ -132,11 +134,11 @@ class BridgeClient:
                 "BRIDGE_UPGRADE_REQUIRED",
                 "Restart Ghidra or reopen the headless worker to load bridge 0.2 with analysis-repair tools",
             )
-        capability = BRIDGE_030_OPERATIONS.get(operation)
+        capability = OPERATION_CAPABILITIES.get(operation)
         if capability and capability not in self.descriptor.get("capabilities", []):
             raise BridgeError(
                 "BRIDGE_UPGRADE_REQUIRED",
-                f"Restart Ghidra or reopen the headless worker to load bridge 0.3 with {capability} tools",
+                f"Install the updated extension and restart Ghidra or reopen the worker for {capability} support",
             )
         rid = request_id or str(uuid4())
         try:

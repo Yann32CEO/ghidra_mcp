@@ -197,6 +197,31 @@ async def get_function_context(
 
 
 @mcp.tool(annotations=READ)
+async def list_external_symbols(
+    session_id: str, ctx: Context, query: str = "", library: str = "",
+    offset: Offset = 0, limit: Limit = 100,
+) -> dict:
+    """List known external symbols by name substring and optional exact library. Use address with get_xrefs."""
+    return await call(
+        ctx, "operation", session_id, "list_external_symbols",
+        {"query": query, "library": library, "offset": offset, "limit": limit},
+    )
+
+
+@mcp.tool(annotations=READ)
+async def get_function_cfg(
+    session_id: str, address: str, ctx: Context,
+    max_blocks: Annotated[int, Field(ge=1, le=500)] = 100,
+    max_edges: Annotated[int, Field(ge=1, le=2000)] = 500,
+) -> dict:
+    """Return basic blocks and static flow edges for the function containing address."""
+    return await call(
+        ctx, "operation", session_id, "get_function_cfg",
+        {"address": address, "max_blocks": max_blocks, "max_edges": max_edges},
+    )
+
+
+@mcp.tool(annotations=READ)
 async def get_call_graph(
     session_id: str,
     address: str,

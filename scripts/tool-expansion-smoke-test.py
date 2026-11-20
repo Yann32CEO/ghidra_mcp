@@ -29,8 +29,14 @@ async def main():
     scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-tools-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     fixture = scratch / "tool-fixture"
+    nested_import = scratch / "nested-import.o"
     subprocess.run(
-        ["gcc", "-g", "-O0", "-fno-pie", "-no-pie", str(ROOT / "tests/tool_fixture.c"), "-o", str(fixture)],
+        ["g++", "-c", str(ROOT / "tests/nested_import_fixture.cpp"), "-o", str(nested_import)],
+        check=True,
+    )
+    subprocess.run(
+        ["gcc", "-g", "-O0", "-fno-pie", "-no-pie", str(ROOT / "tests/tool_fixture.c"),
+         str(nested_import), "-lstdc++", "-o", str(fixture)],
         check=True,
     )
     archive = max((ROOT / "java/dist").glob("*.zip"), key=lambda path: path.stat().st_mtime)
@@ -52,7 +58,7 @@ async def main():
         async with ClientSession(read, write) as client:
             await client.initialize()
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert len(names) == 53, sorted(names)
+            assert len(names) == 55, sorted(names)
             for required in {
                 "search_memory", "patch_memory", "list_data_types", "get_data_at",
                 "create_structure", "apply_data_type", "get_call_graph",
@@ -83,10 +89,46 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.3.1", bridge
-            assert {"memory_search", "memory_patch", "types", "call_graph"}.issubset(
+            assert bridge["bridge_version"] == "0.4.0", bridge
+            assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
+
+            externals = await call("list_external_symbols", session_id=sid, query="STRCMP")
+            external = next(item for item in externals["items"] if item["name"] == "strcmp")
+            page = await call("list_external_symbols", session_id=sid, limit=1)
+            assert page["truncated"] and page["next_offset"] == 1, page
+            second = await call("list_external_symbols", session_id=sid, limit=1, offset=1)
+            assert second["items"][0]["address"] != page["items"][0]["address"], second
+            filtered = await call(
+                "list_external_symbols", session_id=sid, library=external["library"], query="strcmp",
+            )
+            assert external in filtered["items"], filtered
+            nested = await call("list_external_symbols", session_id=sid, query="terminate")
+            assert any(item["qualified_name"].endswith("::std::terminate") for item in nested["items"]), nested
+            pending = [*external["thunk_addresses"], external["address"]]
+            seen = set()
+            caller = None
+            while pending and len(seen) < 32 and caller is None:
+                address = pending.pop()
+                if address in seen:
+                    continue
+                seen.add(address)
+                refs = await call("get_xrefs", session_id=sid, address=address)
+                for ref in refs["items"]:
+                    owner = ref.get("function")
+                    if owner and owner["name"] == "main":
+                        caller = ref["from"]
+                        break
+                    pending.append(owner["address"] if owner else ref["from"])
+            assert caller, (external, seen)
+            cfg = await call("get_function_cfg", session_id=sid, address=caller)
+            starts = {block["start"] for block in cfg["blocks"]}
+            assert cfg["function"] in starts and not cfg["truncated"], cfg
+            assert any(sum(edge["from"] == start for edge in cfg["edges"]) == 2 for start in starts), cfg
+            assert all(edge["to"] in starts for edge in cfg["edges"] if edge.get("in_function")), cfg
+            small = await call("get_function_cfg", session_id=sid, address=caller, max_blocks=1)
+            assert len(small["blocks"]) == 1 and small["truncated"], small
 
             patch_bytes = (await call(
                 "search_memory", session_id=sid, pattern_hex="deadbeef", limit=10

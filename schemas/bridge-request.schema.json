@@ -55,6 +55,8 @@
         "get_data_at",
         "create_structure",
         "apply_data_type",
+        "list_external_symbols",
+        "get_function_cfg",
         "get_call_graph"
       ]
     },

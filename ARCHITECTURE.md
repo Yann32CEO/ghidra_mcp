@@ -56,7 +56,7 @@ Multiple GUI instances and multiple programs must be distinguishable. The active
 | Group | Examples |
 | --- | --- |
 | Discovery/session | `list_instances`, `list_programs`, `open_session`, `close_session`, `get_program_info` |
-| Inspection | `list_functions`, `decompile_function`, `get_disassembly`, `search_strings`, `search_memory`, `get_xrefs`, `get_call_graph`, `get_memory_map` |
+| Inspection | `list_functions`, `decompile_function`, `get_disassembly`, `search_strings`, `search_memory`, `get_xrefs`, `get_function_cfg`, `list_external_symbols`, `get_call_graph`, `get_memory_map` |
 | Annotation/types | `rename_symbol`, `set_comment`, `list_data_types`, `create_structure`, `apply_data_type`, `save_program` |
 | GUI | `get_current_location`, `get_selection`, `navigate_to` |
 | Analysis/jobs | `start_analysis`, `get_job`, `cancel_job` |
