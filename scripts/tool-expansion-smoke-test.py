@@ -90,7 +90,7 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.4.0", bridge
+            assert bridge["bridge_version"] == "0.4.1", bridge
             assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
