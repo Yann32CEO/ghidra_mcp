@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,11 @@ OPERATION_CAPABILITIES = {
     "list_external_symbols": "external_symbols",
     "get_call_graph": "call_graph",
 }
+
+
+SCRIPTS = Path(__file__).resolve().parent / "ghidra_scripts"
+PROGRESS_SCRIPT = SCRIPTS / "McpAnalysisProgress.java"
+PROGRESS_FILE = "analysis-progress.json"
 
 
 class BridgeError(Exception):
@@ -78,10 +84,20 @@ class Config:
         default_factory=lambda: int(os.environ.get("GHIDRA_MCP_MAX_WORKERS", "1"))
     )
     startup_timeout: float = 300
+    analysis_timeout: int = field(
+        default_factory=lambda: int(os.environ.get("GHIDRA_MCP_ANALYSIS_TIMEOUT", "180"))
+    )
 
     def __post_init__(self):
         if self.max_workers < 1:
             raise ValueError("GHIDRA_MCP_MAX_WORKERS must be a positive integer")
+        if self.analysis_timeout < 1:
+            raise ValueError("GHIDRA_MCP_ANALYSIS_TIMEOUT must be a positive integer")
+        # Headless runs in the artifact directory, so relative paths would resolve twice.
+        # absolute() rather than resolve(): private_dir must still see and refuse symlinks.
+        self.ghidra = self.ghidra.absolute()
+        self.runtime = self.runtime.absolute()
+        self.workspace = self.workspace.absolute()
 
 
 class BridgeClient:
@@ -281,11 +297,60 @@ class Manager:
             await asyncio.gather(self.tasks[job_id], return_exceptions=True)
             # Cancelling before the coroutine's first step bypasses its exception handler.
             if self.tasks[job_id].cancelled():
-                self.jobs[job_id].update(state="cancelled", stage="cancelled")
+                self.jobs[job_id].update(
+                    state="cancelled", stage="cancelled", finished_at=time.time()
+                )
                 worker = self.workers.pop(job_id, None)
                 if worker:
                     await self.stop_process(worker)
-        return dict(self.jobs[job_id])
+        worker = self.workers.get(job_id)
+        if (
+            self.jobs[job_id]["state"] == "completed"
+            and worker is not None
+            and worker.process is not None
+            and worker.process.returncode is not None
+        ):
+            # A ready worker can die between polls; reconcile before handing out its session.
+            # Lock only then: close_session can hold worker_lock for a long save and shutdown.
+            async with self.worker_lock:
+                await self._reap_dead_workers()
+        return self._describe_import(job_id)
+
+    def _describe_import(self, job_id: str) -> dict:
+        job = dict(self.jobs[job_id])
+        end = job.get("finished_at") or time.time()
+        job["elapsed_seconds"] = round(end - job["started_at"], 1)
+        progress = self._read_progress(job_id, job)
+        if progress is not None:
+            job["analysis"] = progress
+        if job["state"] == "completed":
+            alive = job["result"]["session_id"] in self.sessions
+            job["session_alive"] = alive
+            if not alive:
+                job["stage"] = "worker_stopped" if "worker_exit_code" in job else "session_closed"
+        return job
+
+    def _read_progress(self, job_id: str, job: dict) -> dict | None:
+        """Summarize the import-phase observer's snapshot, written by McpAnalysisProgress.java."""
+        try:
+            data = json.loads((self.config.workspace / job_id / PROGRESS_FILE).read_text())
+            updated = data.pop("updated_at_ms") / 1000
+            started = data.pop("started_at_ms") / 1000
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        data["analysis_seconds"] = round(updated - started, 1)
+        data["timeout_seconds"] = self.config.analysis_timeout
+        if data.get("state") == "analyzing":
+            if job["state"] == "running" and job["stage"] == "import_and_analysis":
+                # Snapshots refresh every 2 s; a growing age means the import JVM stopped reporting.
+                data["seconds_since_update"] = round(time.time() - updated, 1)
+            elif job.get("import_exit_code") == 0:
+                # Ghidra skips the end callback when no analysis task was ever queued.
+                data["state"] = "unreported"
+            else:
+                # The import JVM was cancelled, killed or crashed before analysis ended.
+                data["state"] = "interrupted"
+        return data
 
     async def stop_process(self, worker: Worker):
         process = worker.process
@@ -307,6 +372,9 @@ class Manager:
     async def _forget_worker(self, worker: Worker):
         """Release bookkeeping only after an owned worker has stopped."""
         self.workers.pop(worker.job_id, None)
+        job = self.jobs.get(worker.job_id)
+        if job is not None and worker.process is not None:
+            job["worker_exit_code"] = worker.process.returncode
         iid = worker.instance_id
         if iid is None:
             return
@@ -410,6 +478,7 @@ class Manager:
             "job_id": jid,
             "state": "queued",
             "stage": "queued",
+            "started_at": time.time(),
             "log_path": str(worker.log),
         }
         self.tasks[jid] = asyncio.create_task(
@@ -438,6 +507,9 @@ class Manager:
                 stdin=asyncio.subprocess.DEVNULL,
                 env=env,
                 start_new_session=True,
+                # Ghidra resolves script names against the working directory before its
+                # script paths; run where no same-named script can shadow ours.
+                cwd=worker.log.parent,
             )
 
     async def _import(
@@ -470,19 +542,45 @@ class Manager:
                 "-max-cpu",
                 "2",
                 "-analysisTimeoutPerFile",
-                "180",
+                str(self.config.analysis_timeout),
                 "-log",
                 str(directory / "ghidra.log"),
             ]
             if not analyze:
                 args.append("-noanalysis")
+            elif PROGRESS_SCRIPT.is_file():
+                # Progress is optional: a missing script must not make Ghidra refuse the import.
+                # An absolute name stops Ghidra preferring a same-named file in the working dir.
+                args += [
+                    "-scriptPath",
+                    str(SCRIPTS),
+                    "-preScript",
+                    str(PROGRESS_SCRIPT),
+                    str(directory / PROGRESS_FILE),
+                ]
+            else:
+                # The pre-script also carries the marker that stops the bridge worker from
+                # re-analyzing a timed-out program without a bound; say so rather than degrade.
+                job.setdefault("warnings", []).append(
+                    f"{PROGRESS_SCRIPT} is missing: no analysis progress, and a timed-out "
+                    "analysis will be repeated without a timeout when the worker opens it"
+                )
             if language_id:
                 args.extend(["-processor", language_id])
             if compiler_id:
                 args.extend(["-cspec", compiler_id])
             await self._spawn(worker, args)
             assert worker.process
-            code = await asyncio.wait_for(worker.process.wait(), self.config.startup_timeout)
+            # Ghidra enforces the analysis timeout itself; allow it plus load and save time.
+            budget = self.config.startup_timeout + (self.config.analysis_timeout if analyze else 0)
+            try:
+                code = await asyncio.wait_for(worker.process.wait(), budget)
+            except TimeoutError:
+                raise BridgeError(
+                    "IMPORT_TIMEOUT",
+                    f"Import did not finish within {budget:g}s; see {worker.log}",
+                ) from None
+            job["import_exit_code"] = code
             if code != 0:
                 raise BridgeError("IMPORT_FAILED", f"Headless exited {code}; see {worker.log}")
             job["stage"] = "starting_bridge"
@@ -530,6 +628,7 @@ class Manager:
                         job.update(
                             state="completed",
                             stage="ready",
+                            finished_at=time.time(),
                             result={
                                 **session,
                                 "programs": programs,
@@ -542,12 +641,13 @@ class Manager:
                 await asyncio.sleep(0.3)
             raise BridgeError("STARTUP_TIMEOUT", f"No bridge appeared; see {worker.log}")
         except asyncio.CancelledError:
-            job.update(state="cancelled", stage="cancelled")
+            job.update(state="cancelled", stage="cancelled", finished_at=time.time())
             await self.stop_process(worker)
             self.workers.pop(worker.job_id, None)
         except Exception as exc:
             job.update(
                 state="failed",
+                finished_at=time.time(),
                 error={"code": getattr(exc, "code", "WORKER_FAILED"), "message": str(exc)},
             )
             await self.stop_process(worker)

@@ -39,7 +39,11 @@ public class McpHeadless extends HeadlessScript {
             // APK loaders can save secondary DEX programs without analyzing them.
             if (getScriptArgs().length > 0 && Boolean.parseBoolean(getScriptArgs()[0])) {
                 for (Program program : programs) {
-                    if (!program.getOptions(Program.PROGRAM_INFO).getBoolean("Analyzed", false)) {
+                    // A per-file analysis timeout leaves "Analyzed" unset; the import-phase
+                    // progress script marks such programs so they are not re-analyzed unbounded.
+                    ghidra.framework.options.Options info = program.getOptions(Program.PROGRAM_INFO);
+                    if (!info.getBoolean("Analyzed", false)
+                            && !info.getBoolean("MCP Import Analysis Attempted", false)) {
                         int transaction = program.startTransaction("Analyze imported program");
                         boolean commit = false;
                         try {
