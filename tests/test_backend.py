@@ -286,7 +286,9 @@ async def test_import_passes_progress_prescript_only_when_analyzing(tmp_path):
             assert args[args.index("-analysisTimeoutPerFile") + 1] == "42"
             if analyze:
                 script_dir = Path(args[args.index("-scriptPath") + 1])
-                assert (script_dir / "McpAnalysisProgress.java").is_file()
+                script = Path(args[args.index("-preScript") + 1])
+                assert script.is_absolute() and script == script_dir / "McpAnalysisProgress.java"
+                assert script.is_file()
                 assert args[args.index("-preScript") + 2].endswith("analysis-progress.json")
                 assert "-noanalysis" not in args
             else:
@@ -310,6 +312,7 @@ async def test_get_job_reports_import_analysis_progress(tmp_path):
     manager._import = pending_import
     try:
         job = await manager.import_binary(str(binary))
+        manager.jobs[job["job_id"]].update(state="running", stage="import_and_analysis")
         status = await manager.get_job(job["job_id"])
         assert "analysis" not in status and status["elapsed_seconds"] >= 0
         now = time.time() * 1000
@@ -333,6 +336,11 @@ async def test_get_job_reports_import_analysis_progress(tmp_path):
         assert "analysis" not in await manager.get_job(job["job_id"])
         path.write_text(json.dumps({**progress, "state": "ended"}))
         assert "seconds_since_update" not in (await manager.get_job(job["job_id"]))["analysis"]
+        # A snapshot left mid-analysis by a dead import JVM is not presented as a live stall.
+        path.write_text(json.dumps(progress))
+        manager.jobs[job["job_id"]].update(state="cancelled", stage="cancelled")
+        analysis = (await manager.get_job(job["job_id"]))["analysis"]
+        assert analysis["state"] == "interrupted" and "seconds_since_update" not in analysis
     finally:
         await manager.close()
 
@@ -384,5 +392,88 @@ async def test_get_job_reports_closed_session_on_live_worker(tmp_path):
     try:
         status = await manager.get_job("job")
         assert status["session_alive"] is False and status["stage"] == "session_closed"
+    finally:
+        await manager.close()
+
+
+def _fake_headless(tmp_path, body):
+    fake = tmp_path / "fake-ghidra"
+    (fake / "support").mkdir(parents=True)
+    command = fake / "support/analyzeHeadless"
+    command.write_text("#!/bin/sh\n" + body + "\n")
+    command.chmod(0o700)
+    return fake
+
+
+async def test_import_phase_timeout_includes_analysis_budget(tmp_path):
+    fake = _fake_headless(tmp_path, "exec sleep 30")
+    manager = Manager(
+        Config(
+            ghidra=fake,
+            runtime=tmp_path / "runtime",
+            workspace=tmp_path / "workspace",
+            startup_timeout=0.5,
+            analysis_timeout=1,
+        )
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(str(binary))
+        start = asyncio.get_running_loop().time()
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 15)
+        assert asyncio.get_running_loop().time() - start >= 1.5
+        status = await manager.get_job(job["job_id"])
+        assert status["state"] == "failed" and status["error"]["code"] == "IMPORT_TIMEOUT"
+        assert "1.5s" in status["error"]["message"] and not manager.workers
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+async def test_missing_progress_script_does_not_block_import(tmp_path, monkeypatch):
+    import ghidra_mcp.backend as backend
+
+    argv = tmp_path / "argv"
+    fake = _fake_headless(tmp_path, f'printf "%s\\n" "$@" > {argv}; exit 7')
+    monkeypatch.setattr(backend, "PROGRESS_SCRIPT", tmp_path / "missing.java")
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(str(binary))
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        args = argv.read_text().splitlines()
+        assert "-import" in args and "-analysisTimeoutPerFile" in args
+        assert "-preScript" not in args and "-noanalysis" not in args
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+async def test_get_job_on_live_worker_does_not_wait_for_worker_lock(tmp_path):
+    from ghidra_mcp.backend import Session, Worker
+
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+    done = asyncio.create_task(asyncio.sleep(0))
+    await done
+    manager.workers["job"] = Worker("job", process=process, instance_id="iid")
+    manager.tasks["job"] = done
+    manager.sessions["sid"] = Session("iid", "program")
+    manager.jobs["job"] = {
+        "job_id": "job",
+        "state": "completed",
+        "stage": "ready",
+        "started_at": 0.0,
+        "finished_at": 1.0,
+        "result": {"session_id": "sid", "instance_id": "iid"},
+    }
+    try:
+        async with manager.worker_lock:  # e.g. a long close_session(save=True) elsewhere
+            status = await asyncio.wait_for(manager.get_job("job"), 1)
+        assert status["session_alive"] and status["stage"] == "ready"
     finally:
         await manager.close()

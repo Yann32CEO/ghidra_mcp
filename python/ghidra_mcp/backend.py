@@ -42,6 +42,7 @@ OPERATION_CAPABILITIES = {
 
 
 SCRIPTS = Path(__file__).resolve().parent / "ghidra_scripts"
+PROGRESS_SCRIPT = SCRIPTS / "McpAnalysisProgress.java"
 PROGRESS_FILE = "analysis-progress.json"
 
 
@@ -297,8 +298,15 @@ class Manager:
                 worker = self.workers.pop(job_id, None)
                 if worker:
                     await self.stop_process(worker)
-        if self.jobs[job_id]["state"] == "completed":
+        worker = self.workers.get(job_id)
+        if (
+            self.jobs[job_id]["state"] == "completed"
+            and worker is not None
+            and worker.process is not None
+            and worker.process.returncode is not None
+        ):
             # A ready worker can die between polls; reconcile before handing out its session.
+            # Lock only then: close_session can hold worker_lock for a long save and shutdown.
             async with self.worker_lock:
                 await self._reap_dead_workers()
         return self._describe_import(job_id)
@@ -307,7 +315,8 @@ class Manager:
         job = dict(self.jobs[job_id])
         end = job.get("finished_at") or time.time()
         job["elapsed_seconds"] = round(end - job["started_at"], 1)
-        progress = self._read_progress(job_id)
+        importing = job["state"] == "running" and job["stage"] == "import_and_analysis"
+        progress = self._read_progress(job_id, importing)
         if progress is not None:
             job["analysis"] = progress
         if job["state"] == "completed":
@@ -317,7 +326,7 @@ class Manager:
                 job["stage"] = "worker_stopped" if "worker_exit_code" in job else "session_closed"
         return job
 
-    def _read_progress(self, job_id: str) -> dict | None:
+    def _read_progress(self, job_id: str, importing: bool) -> dict | None:
         """Summarize the import-phase observer's snapshot, written by McpAnalysisProgress.java."""
         try:
             data = json.loads((self.config.workspace / job_id / PROGRESS_FILE).read_text())
@@ -328,8 +337,12 @@ class Manager:
         data["analysis_seconds"] = round(updated - started, 1)
         data["timeout_seconds"] = self.config.analysis_timeout
         if data.get("state") == "analyzing":
-            # Snapshots refresh every 2 s; a growing age means the import JVM stopped reporting.
-            data["seconds_since_update"] = round(time.time() - updated, 1)
+            if importing:
+                # Snapshots refresh every 2 s; a growing age means the import JVM stopped reporting.
+                data["seconds_since_update"] = round(time.time() - updated, 1)
+            else:
+                # The import JVM was cancelled, killed or crashed before analysis ended.
+                data["state"] = "interrupted"
         return data
 
     async def stop_process(self, worker: Worker):
@@ -523,23 +536,33 @@ class Manager:
                 "-log",
                 str(directory / "ghidra.log"),
             ]
-            if analyze:
+            if not analyze:
+                args.append("-noanalysis")
+            elif PROGRESS_SCRIPT.is_file():
+                # Progress is optional: a missing script must not make Ghidra refuse the import.
+                # An absolute name stops Ghidra preferring a same-named file in the working dir.
                 args += [
                     "-scriptPath",
                     str(SCRIPTS),
                     "-preScript",
-                    "McpAnalysisProgress.java",
+                    str(PROGRESS_SCRIPT),
                     str(directory / PROGRESS_FILE),
                 ]
-            else:
-                args.append("-noanalysis")
             if language_id:
                 args.extend(["-processor", language_id])
             if compiler_id:
                 args.extend(["-cspec", compiler_id])
             await self._spawn(worker, args)
             assert worker.process
-            code = await asyncio.wait_for(worker.process.wait(), self.config.startup_timeout)
+            # Ghidra enforces the analysis timeout itself; allow it plus load and save time.
+            budget = self.config.startup_timeout + (self.config.analysis_timeout if analyze else 0)
+            try:
+                code = await asyncio.wait_for(worker.process.wait(), budget)
+            except TimeoutError:
+                raise BridgeError(
+                    "IMPORT_TIMEOUT",
+                    f"Import did not finish within {budget:g}s; see {worker.log}",
+                ) from None
             if code != 0:
                 raise BridgeError("IMPORT_FAILED", f"Headless exited {code}; see {worker.log}")
             job["stage"] = "starting_bridge"
