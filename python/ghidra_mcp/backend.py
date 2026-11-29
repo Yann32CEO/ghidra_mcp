@@ -93,6 +93,11 @@ class Config:
             raise ValueError("GHIDRA_MCP_MAX_WORKERS must be a positive integer")
         if self.analysis_timeout < 1:
             raise ValueError("GHIDRA_MCP_ANALYSIS_TIMEOUT must be a positive integer")
+        # Headless runs in the artifact directory, so relative paths would resolve twice.
+        # absolute() rather than resolve(): private_dir must still see and refuse symlinks.
+        self.ghidra = self.ghidra.absolute()
+        self.runtime = self.runtime.absolute()
+        self.workspace = self.workspace.absolute()
 
 
 class BridgeClient:

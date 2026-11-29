@@ -488,3 +488,31 @@ async def test_get_job_on_live_worker_does_not_wait_for_worker_lock(tmp_path):
         assert status["session_alive"] and status["stage"] == "ready"
     finally:
         await manager.close()
+
+
+async def test_relative_config_paths_survive_artifact_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _fake_headless(tmp_path, 'printf "%s\\n" "$@" > ../../argv; exit 7')
+    manager = Manager(Config(ghidra=Path("fake-ghidra"), runtime=Path("rt"), workspace=Path("ws")))
+    assert manager.config.ghidra.is_absolute() and manager.config.workspace.is_absolute()
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(str(binary))
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_FAILED"  # spawned, not "No such file"
+        args = (tmp_path / "argv").read_text().splitlines()
+        staged = Path(args[args.index("-import") + 1])
+        assert staged.is_absolute() and staged.is_file()
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+def test_config_keeps_symlinked_workspace_refusable(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (tmp_path / "link").symlink_to(target)
+    with pytest.raises(BridgeError, match="INVALID_DIRECTORY"):
+        Manager(Config(runtime=tmp_path / "rt", workspace=tmp_path / "link"))
