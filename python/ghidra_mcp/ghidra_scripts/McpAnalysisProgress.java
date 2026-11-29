@@ -86,6 +86,9 @@ public class McpAnalysisProgress extends GhidraScript {
         }
 
         synchronized void publish(String state) {
+            // analysisEnded sets `ended` before publishing, so a poll that loses the race to
+            // the monitor must not overwrite the final state with a late "analyzing".
+            if (ended && "analyzing".equals(state)) return;
             try {
                 write(snapshot(state));
             } catch (Throwable t) {

@@ -341,6 +341,11 @@ async def test_get_job_reports_import_analysis_progress(tmp_path):
         manager.jobs[job["job_id"]].update(state="cancelled", stage="cancelled")
         analysis = (await manager.get_job(job["job_id"]))["analysis"]
         assert analysis["state"] == "interrupted" and "seconds_since_update" not in analysis
+        # A clean import exit without an end callback (no analysis task queued) is not a crash.
+        manager.jobs[job["job_id"]].update(state="running", stage="starting_bridge")
+        manager.jobs[job["job_id"]]["import_exit_code"] = 0
+        analysis = (await manager.get_job(job["job_id"]))["analysis"]
+        assert analysis["state"] == "unreported" and "seconds_since_update" not in analysis
     finally:
         await manager.close()
 
@@ -435,7 +440,8 @@ async def test_missing_progress_script_does_not_block_import(tmp_path, monkeypat
     import ghidra_mcp.backend as backend
 
     argv = tmp_path / "argv"
-    fake = _fake_headless(tmp_path, f'printf "%s\\n" "$@" > {argv}; exit 7')
+    cwd = tmp_path / "cwd"
+    fake = _fake_headless(tmp_path, f'printf "%s\\n" "$@" > {argv}; pwd -P > {cwd}; exit 7')
     monkeypatch.setattr(backend, "PROGRESS_SCRIPT", tmp_path / "missing.java")
     manager = Manager(
         Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
@@ -448,6 +454,11 @@ async def test_missing_progress_script_does_not_block_import(tmp_path, monkeypat
         args = argv.read_text().splitlines()
         assert "-import" in args and "-analysisTimeoutPerFile" in args
         assert "-preScript" not in args and "-noanalysis" not in args
+        status = await manager.get_job(job["job_id"])
+        assert "missing.java is missing" in status["warnings"][0]
+        # Headless runs in the private artifact directory, never the server's working directory.
+        artifact = (manager.config.workspace / job["job_id"]).resolve()
+        assert Path(cwd.read_text().strip()) == artifact
     finally:
         await manager.close()
         (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)

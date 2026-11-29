@@ -315,8 +315,7 @@ class Manager:
         job = dict(self.jobs[job_id])
         end = job.get("finished_at") or time.time()
         job["elapsed_seconds"] = round(end - job["started_at"], 1)
-        importing = job["state"] == "running" and job["stage"] == "import_and_analysis"
-        progress = self._read_progress(job_id, importing)
+        progress = self._read_progress(job_id, job)
         if progress is not None:
             job["analysis"] = progress
         if job["state"] == "completed":
@@ -326,7 +325,7 @@ class Manager:
                 job["stage"] = "worker_stopped" if "worker_exit_code" in job else "session_closed"
         return job
 
-    def _read_progress(self, job_id: str, importing: bool) -> dict | None:
+    def _read_progress(self, job_id: str, job: dict) -> dict | None:
         """Summarize the import-phase observer's snapshot, written by McpAnalysisProgress.java."""
         try:
             data = json.loads((self.config.workspace / job_id / PROGRESS_FILE).read_text())
@@ -337,9 +336,12 @@ class Manager:
         data["analysis_seconds"] = round(updated - started, 1)
         data["timeout_seconds"] = self.config.analysis_timeout
         if data.get("state") == "analyzing":
-            if importing:
+            if job["state"] == "running" and job["stage"] == "import_and_analysis":
                 # Snapshots refresh every 2 s; a growing age means the import JVM stopped reporting.
                 data["seconds_since_update"] = round(time.time() - updated, 1)
+            elif job.get("import_exit_code") == 0:
+                # Ghidra skips the end callback when no analysis task was ever queued.
+                data["state"] = "unreported"
             else:
                 # The import JVM was cancelled, killed or crashed before analysis ended.
                 data["state"] = "interrupted"
@@ -500,6 +502,9 @@ class Manager:
                 stdin=asyncio.subprocess.DEVNULL,
                 env=env,
                 start_new_session=True,
+                # Ghidra resolves script names against the working directory before its
+                # script paths; run where no same-named script can shadow ours.
+                cwd=worker.log.parent,
             )
 
     async def _import(
@@ -548,6 +553,13 @@ class Manager:
                     str(PROGRESS_SCRIPT),
                     str(directory / PROGRESS_FILE),
                 ]
+            else:
+                # The pre-script also carries the marker that stops the bridge worker from
+                # re-analyzing a timed-out program without a bound; say so rather than degrade.
+                job.setdefault("warnings", []).append(
+                    f"{PROGRESS_SCRIPT} is missing: no analysis progress, and a timed-out "
+                    "analysis will be repeated without a timeout when the worker opens it"
+                )
             if language_id:
                 args.extend(["-processor", language_id])
             if compiler_id:
@@ -563,6 +575,7 @@ class Manager:
                     "IMPORT_TIMEOUT",
                     f"Import did not finish within {budget:g}s; see {worker.log}",
                 ) from None
+            job["import_exit_code"] = code
             if code != 0:
                 raise BridgeError("IMPORT_FAILED", f"Headless exited {code}; see {worker.log}")
             job["stage"] = "starting_bridge"
