@@ -21,7 +21,7 @@ packages = ["python/ghidra_mcp"]
 [tool.hatch.build.targets.sdist]
 include = [
     "/ARCHITECTURE.md", "/LICENSE", "/README.md", "/pyproject.toml", "/uv.lock",
-    "/python/ghidra_mcp/*.py", "/schemas/*.json", "/scripts/*.py", "/scripts/*.sh",
+    "/python/ghidra_mcp/*.py", "/python/ghidra_mcp/ghidra_scripts/*.java", "/schemas/*.json", "/scripts/*.py", "/scripts/*.sh",
     "/java/*.gradle", "/java/extension.properties", "/java/Module.manifest",
     "/java/ghidra_scripts/*.java", "/java/src/**/*.java",
     "/tests/*.py", "/tests/*.c", "/tests/*.cpp", "/tests/*.S", "/tests/java/*.java",

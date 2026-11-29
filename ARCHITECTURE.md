@@ -45,9 +45,9 @@ Multiple GUI instances and multiple programs must be distinguishable. The active
 ## Headless lifecycle
 
 1. The client calls `import_binary` with a local file. Python reserves a worker slot, copies the input to a private project directory and returns a job ID.
-2. Ghidra's `analyzeHeadless` imports the file and optionally runs auto-analysis, then saves the baseline and exits.
+2. Ghidra's `analyzeHeadless` imports the file and optionally runs auto-analysis, bounded by `GHIDRA_MCP_ANALYSIS_TIMEOUT`, then saves the baseline and exits. When analysing, the `McpAnalysisProgress.java` pre-script, shipped with the Python package and loaded via `-scriptPath`, writes a progress snapshot to the artifact directory every two seconds. `get_job` reads it. The pre-script also marks the program so a timed-out analysis is not repeated without a bound in step 3.
 3. A second `analyzeHeadless` process reopens the project. The `McpHeadless.java` post-script loads the imported programs, ends its outer script transaction and serves requests using the shared Java engine. The completed job returns a session and the list of imported programs.
-4. Closing the final session applies its save policy and releases the worker. On shutdown, the server stops its owned workers. An import also reclaims slots from workers that exited unexpectedly.
+4. Closing the final session applies its save policy and releases the worker. On shutdown, the server stops its owned workers. An import or `get_job` also reclaims slots from workers that exited unexpectedly, and `get_job` then reports the job's session as no longer alive.
 
 `GHIDRA_MCP_MAX_WORKERS` sets the concurrent worker limit and defaults to one. Clients can open a separate session for each program in a multi-program import. After a worker closes, its saved project can be opened from the GUI.
 

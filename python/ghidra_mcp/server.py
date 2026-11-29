@@ -335,7 +335,7 @@ async def start_analysis(session_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=READ)
 async def get_job(job_id: str, ctx: Context) -> dict:
-    """Read import/analysis progress and result, including any ready headless session."""
+    """Read import/analysis progress and result. During import, `analysis` reports the active analyzer, its runtime, counters and seconds_since_update (stale = wedged JVM). Completed imports report session_alive; false means the worker stopped or the session closed."""
     return await call(ctx, "get_job", job_id)
 
 
