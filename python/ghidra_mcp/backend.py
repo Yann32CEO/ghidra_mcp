@@ -46,6 +46,9 @@ SCRIPTS = Path(__file__).resolve().parent / "ghidra_scripts"
 PROGRESS_SCRIPT = SCRIPTS / "McpAnalysisProgress.java"
 PROGRESS_FILE = "analysis-progress.json"
 MAX_ANALYSIS_TIMEOUT = 86400
+# Ghidra 12.2 ProgramLoader's message for a loader option it could not apply.
+LOADER_OPTION_REJECTED = b'Failed to apply "-loader-'
+LOG_POLL_SECONDS = 0.5
 _BASE_ADDRESS = re.compile(r"(?:([A-Za-z_][A-Za-z0-9_]{0,31}):)?(?:0[xX])?([0-9a-fA-F]{1,16})")
 
 
@@ -53,6 +56,31 @@ class BridgeError(Exception):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+class LogScanner:
+    """Searches a growing log for a byte pattern, reading only what was appended."""
+
+    def __init__(self, log: Path | None, pattern: bytes):
+        self.log, self.pattern = log, pattern
+        self.offset, self.tail = 0, b""
+
+    def found(self) -> bool:
+        if self.log is None:
+            return False
+        try:
+            with self.log.open("rb") as handle:
+                handle.seek(self.offset)
+                chunk = handle.read()
+        except OSError:
+            return False
+        self.offset += len(chunk)
+        data = self.tail + chunk
+        if self.pattern in data:
+            return True
+        # Keep enough to catch a match split across two reads.
+        self.tail = data[-(len(self.pattern) - 1) :]
+        return False
 
 
 def state_dir() -> Path:
@@ -550,13 +578,38 @@ class Manager:
         )
         return dict(self.jobs[jid])
 
-    @staticmethod
-    def _loader_option_rejected(log: Path | None) -> bool:
+    async def _wait_import(
+        self, worker: Worker, job: dict, budget: float, rejected: LogScanner | None, refusal: str
+    ) -> int:
+        """Wait for the import JVM; with a scanner, fail as soon as Ghidra logs the refusal.
+
+        Ghidra keeps going after rejecting a loader option, analysis included, so waiting for
+        the exit would hold the worker slot for the whole analysis bound.
+        """
+        assert worker.process
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget
+        waiter = asyncio.ensure_future(worker.process.wait())
         try:
-            with log.open("rb") as handle:  # type: ignore[union-attr]
-                return any(b'Failed to apply "-loader-' in line for line in handle)
-        except (OSError, AttributeError):
-            return False
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise BridgeError(
+                        "IMPORT_TIMEOUT",
+                        f"Import did not finish within {budget:g}s; see {worker.log}",
+                    )
+                poll = min(remaining, LOG_POLL_SECONDS) if rejected else remaining
+                done, _ = await asyncio.wait({waiter}, timeout=poll)
+                if done:
+                    job["import_exit_code"] = waiter.result()
+                # Scan after an exit too: the line can land just before the JVM ends.
+                if rejected is not None and await asyncio.to_thread(rejected.found):
+                    raise BridgeError("IMPORT_FAILED", refusal)
+                if done:
+                    return waiter.result()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
 
     @staticmethod
     def _same_process_group(pid: int | None, group: int) -> bool:
@@ -649,24 +702,19 @@ class Manager:
             assert worker.process
             # Ghidra enforces the analysis timeout itself; allow it plus load and save time.
             budget = self.config.startup_timeout + (timeout if analyze else 0)
-            try:
-                code = await asyncio.wait_for(worker.process.wait(), budget)
-            except TimeoutError:
-                raise BridgeError(
-                    "IMPORT_TIMEOUT",
-                    f"Import did not finish within {budget:g}s; see {worker.log}",
-                ) from None
-            job["import_exit_code"] = code
+            # Ghidra logs a rejected loader option, loads at its default base and still exits
+            # 0; a program at the wrong address must never be handed out as ready.
+            rejected = LogScanner(worker.log, LOADER_OPTION_REJECTED) if base_address else None
+            code = await self._wait_import(
+                worker,
+                job,
+                budget,
+                rejected,
+                f"Ghidra rejected base_address {base_address} for {language_id} "
+                f"(unknown space or out of range); see {worker.log}",
+            )
             if code != 0:
                 raise BridgeError("IMPORT_FAILED", f"Headless exited {code}; see {worker.log}")
-            if base_address and await asyncio.to_thread(self._loader_option_rejected, worker.log):
-                # Ghidra logs a rejected loader option, loads at its default base and still
-                # exits 0; a program at the wrong address must not be handed out as ready.
-                raise BridgeError(
-                    "IMPORT_FAILED",
-                    f"Ghidra rejected base_address {base_address} for {language_id} "
-                    f"(unknown space or out of range); see {worker.log}",
-                )
             job["stage"] = "starting_bridge"
             await self._spawn(
                 worker,

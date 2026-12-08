@@ -716,3 +716,63 @@ def test_default_workspace_is_a_fresh_session_under_state_dir(monkeypatch, tmp_p
     first, second = Config().workspace, Config().workspace
     assert first.parent == second.parent == tmp_path / "state/ghidra-mcp"
     assert first.name.startswith("session-") and first != second
+
+
+async def test_rejected_base_address_stops_import_while_ghidra_keeps_analyzing(tmp_path):
+    # Ghidra goes on to analyze after rejecting the option; the slot must not wait for that.
+    fake = _fake_headless(
+        tmp_path,
+        'echo \'ERROR Failed to apply "-loader-baseAddr" to "Base Address"\'\nexec sleep 60',
+    )
+    manager = Manager(
+        Config(
+            ghidra=fake,
+            runtime=tmp_path / "runtime",
+            workspace=tmp_path / "workspace",
+            analysis_timeout=600,
+        )
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="zz:1234"
+        )
+        start = asyncio.get_running_loop().time()
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 10)
+        assert asyncio.get_running_loop().time() - start < 5
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_FAILED"
+        assert "rejected base_address" in status["error"]["message"]
+        assert "import_exit_code" not in status  # stopped, not waited for
+        assert not manager.workers
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+def test_log_scanner_reads_incrementally_and_matches_across_reads(tmp_path):
+    from ghidra_mcp.backend import LOADER_OPTION_REJECTED, LogScanner
+
+    log = tmp_path / "worker.log"
+    scanner = LogScanner(log, LOADER_OPTION_REJECTED)
+    assert not scanner.found()  # missing file is not a match
+    log.write_bytes(b"INFO import\nERROR Failed to ap")
+    assert not scanner.found()
+    with log.open("ab") as handle:
+        handle.write(b'ply "-loader-baseAddr" to "Base Address"\n')
+    assert scanner.found()
+    assert not LogScanner(None, LOADER_OPTION_REJECTED).found()
+
+
+@pytest.mark.parametrize("raw", ["true", '"60"', "60.0", "0", "86401"])
+def test_mcp_layer_rejects_coerced_analysis_timeout(raw):
+    from ghidra_mcp.server import mcp
+    from pydantic import ValidationError
+
+    model = mcp._tool_manager.get_tool("import_binary").fn_metadata.arg_model
+    with pytest.raises(ValidationError):
+        model.model_validate_json(f'{{"binary_path": "x", "analysis_timeout_seconds": {raw}}}')
+    assert model.model_validate_json('{"binary_path": "x", "analysis_timeout_seconds": 60}')

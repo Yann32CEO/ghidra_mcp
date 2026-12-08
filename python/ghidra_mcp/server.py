@@ -8,7 +8,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from .backend import Manager
+from .backend import MAX_ANALYSIS_TIMEOUT, Manager
 
 Limit = Annotated[int, Field(ge=1, le=1000)]
 Offset = Annotated[int, Field(ge=0, le=10000000)]
@@ -323,7 +323,9 @@ async def import_binary(
     language_id: str | None = None,
     compiler_id: str | None = None,
     base_address: str | None = None,
-    analysis_timeout_seconds: Annotated[int, Field(ge=1, le=86400)] | None = None,
+    # strict: lax mode would turn JSON true into 1 and "60"/60.0 into 60.
+    analysis_timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_ANALYSIS_TIMEOUT)]
+    | None = None,
 ) -> dict:
     """Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary.
 
