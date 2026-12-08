@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
-from ghidra_mcp.backend import BridgeClient, BridgeError
+from ghidra_mcp.backend import BridgeClient, BridgeError, state_dir
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -27,7 +27,7 @@ def plus(address, amount):
 
 
 async def main():
-    scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-tools-{uuid4().hex[:12]}"
+    scratch = state_dir() / f"tools-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     fixture = scratch / "tool-fixture"
     nested_import = scratch / "nested-import.o"

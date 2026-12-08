@@ -751,7 +751,7 @@
   },
   {
     "name": "import_binary",
-    "description": "Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary.",
+    "description": "Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary.\n\nbase_address (hex, e.g. 0x08000000 or ram:08000000) loads the file as raw bytes at that address with Ghidra's BinaryLoader, ignoring any file format; it requires language_id. The memory block starts there; the reported image_base stays 0. analysis_timeout_seconds overrides the server's per-import analysis bound (GHIDRA_MCP_ANALYSIS_TIMEOUT, default 180) for this import; it requires analyze=true.",
     "inputSchema": {
       "properties": {
         "binary_path": {
@@ -786,6 +786,32 @@
           ],
           "default": null,
           "title": "Compiler Id"
+        },
+        "base_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Address"
+        },
+        "analysis_timeout_seconds": {
+          "anyOf": [
+            {
+              "maximum": 86400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Analysis Timeout Seconds"
         }
       },
       "required": [
@@ -825,7 +851,7 @@
   },
   {
     "name": "get_job",
-    "description": "Read import/analysis progress and result, including any ready headless session.",
+    "description": "Read import/analysis progress and result. During import, `analysis` reports the active analyzer, its runtime, counters and seconds_since_update (stale = wedged JVM). Completed imports report session_alive; false means the worker stopped or the session closed.",
     "inputSchema": {
       "properties": {
         "job_id": {

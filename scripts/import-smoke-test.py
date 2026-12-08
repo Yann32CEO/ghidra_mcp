@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from ghidra_mcp.backend import state_dir
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -21,7 +22,7 @@ async def main():
     parser.add_argument('--decompile', nargs=2, metavar=('PROGRAM', 'FUNCTION'),
                         help='also check decompilation of a named function in that program')
     args = parser.parse_args()
-    scratch = Path.home() / '.codex/scratchpads' / f'ghidra-mcp-import-{uuid4().hex[:12]}'
+    scratch = state_dir() / f'import-{uuid4().hex[:12]}'
     scratch.mkdir(mode=0o700, parents=True)
     params = StdioServerParameters(
         command=str(ROOT / '.venv/bin/ghidra-mcp'),

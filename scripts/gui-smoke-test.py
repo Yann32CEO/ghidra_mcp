@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from ghidra_mcp.backend import state_dir
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -20,7 +21,7 @@ GHIDRA = Path(os.environ.get("GHIDRA_INSTALL_DIR", str(Path.home() / "Downloads/
 
 async def main():
     project, binary = Path(sys.argv[1]), Path(sys.argv[2])
-    scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-gui-{uuid4().hex[:12]}"
+    scratch = state_dir() / f"gui-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     module = scratch / "Harness"
     (module / "lib").mkdir(parents=True)
