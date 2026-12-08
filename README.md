@@ -28,7 +28,7 @@ You need Linux, Ghidra 12.2, JDK 25 or newer and Python 3.12 or newer. Install r
 
    ```bash
    python3 -m venv .venv
-   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.6.0-py3-none-any.whl
+   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.7.0-py3-none-any.whl
    ```
 
 3. In the Ghidra project window, choose **File → Install Extensions**, click the green plus button and select the downloaded extension ZIP. Restart Ghidra.
@@ -110,7 +110,7 @@ For a function ending at a trap instruction such as `UD2`:
 
 Bounds: memory reads and preview decoding use at most 65536 bytes per request; listing disassembly is limited to a 65536-byte range. Clear/body operations are limited to 1 MiB; function bodies accept up to 128 ranges. Clearing definitions removes associated references but preserves bytes, function objects and processor context.
 
-After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. Older bridges report `BRIDGE_UPGRADE_REQUIRED` for unsupported operations.
+After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. An older bridge reports `BRIDGE_UPGRADE_REQUIRED` only for an operation that needs a capability it lacks. A behaviour change inside an existing operation is not detected, so after reinstalling the extension check `bridge_version` with `list_instances`.
 
 ## Headless use
 
