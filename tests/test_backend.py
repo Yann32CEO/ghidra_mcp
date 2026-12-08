@@ -767,12 +767,90 @@ def test_log_scanner_reads_incrementally_and_matches_across_reads(tmp_path):
     assert not LogScanner(None, LOADER_OPTION_REJECTED).found()
 
 
-@pytest.mark.parametrize("raw", ["true", '"60"', "60.0", "0", "86401"])
-def test_mcp_layer_rejects_coerced_analysis_timeout(raw):
+def _validate_like_fastmcp(arguments):
+    # FastMCP's call_fn_with_arg_validation: pre_parse_json, then model_validate.
     from ghidra_mcp.server import mcp
+
+    meta = mcp._tool_manager.get_tool("import_binary").fn_metadata
+    return meta.arg_model.model_validate(meta.pre_parse_json(arguments))
+
+
+@pytest.mark.parametrize("value", [True, "60", "true", 60.0, "60.0", 0, 86401, 1.5])
+def test_mcp_layer_rejects_coerced_analysis_timeout(value):
     from pydantic import ValidationError
 
-    model = mcp._tool_manager.get_tool("import_binary").fn_metadata.arg_model
     with pytest.raises(ValidationError):
-        model.model_validate_json(f'{{"binary_path": "x", "analysis_timeout_seconds": {raw}}}')
-    assert model.model_validate_json('{"binary_path": "x", "analysis_timeout_seconds": 60}')
+        _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
+
+
+@pytest.mark.parametrize("value", [1, 60, 86400, None])
+def test_mcp_layer_accepts_integer_analysis_timeout(value):
+    args = _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
+    assert args.analysis_timeout_seconds == value
+
+
+async def test_rejected_base_address_reported_even_when_ghidra_exits_nonzero(tmp_path):
+    # The refusal is the root cause, so it wins over the generic "Headless exited N".
+    fake = _fake_headless(
+        tmp_path, 'echo \'ERROR Failed to apply "-loader-baseAddr" to "Base Address"\'\nexit 3'
+    )
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="zz:1234"
+        )
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_FAILED"
+        assert "rejected base_address zz:1234" in status["error"]["message"]
+        assert "Headless exited" not in status["error"]["message"]
+        assert status["import_exit_code"] == 3 and not manager.workers
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("how", ["cancel_job", "close_manager"])
+async def test_cancel_during_base_address_poll_stops_import(tmp_path, how):
+    import os
+
+    pidfile = tmp_path / "pid"
+    fake = _fake_headless(tmp_path, f"echo $$ > {pidfile}\nexec sleep 60")
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="0x8000000"
+        )
+        task = manager.tasks[job["job_id"]]
+        for _ in range(100):  # wait until the JVM stand-in runs and the poll loop has spun
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1.2)  # at least two 0.5 s polls
+        assert not task.done()
+        pid = int(pidfile.read_text())
+        if how == "cancel_job":
+            status = await manager.get_job(job["job_id"], cancel=True)
+            assert status["state"] == "cancelled"
+        else:
+            await asyncio.wait_for(manager.close(), 15)
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 15)
+        assert manager.jobs[job["job_id"]]["state"] == "cancelled"
+        assert not manager.workers
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)  # the import process group was stopped, not orphaned
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
