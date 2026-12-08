@@ -8,6 +8,8 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from ghidra_mcp.backend import state_dir
+
 parser = argparse.ArgumentParser()
 parser.add_argument(
     "--ghidra",
@@ -29,11 +31,7 @@ destination = Path.home() / f".config/ghidra/ghidra_{version}_PUBLIC/Extensions"
 destination.mkdir(parents=True, exist_ok=True)
 previous = destination / "GhidraMCP"
 if previous.exists():
-    backup = (
-        Path.home()
-        / ".codex/scratchpads"
-        / ("ghidra-mcp-extension-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-    )
+    backup = state_dir() / ("extension-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     backup.mkdir(mode=0o700, parents=True)
     shutil.move(str(previous), backup / "GhidraMCP")
     print(f"Previous extension backed up: {backup}")

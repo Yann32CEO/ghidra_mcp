@@ -8,6 +8,9 @@ import ghidra.base.project.GhidraProject;
 import ghidra.framework.*;
 import ghidra.framework.project.tool.GhidraTool;
 import ghidra.app.services.ProgramManager;
+import ghidra.app.util.importer.ProgramLoader;
+import ghidra.app.util.opinion.LoadResults;
+import ghidra.framework.model.DomainFile;
 import ghidra.app.events.ProgramSelectionPluginEvent;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.address.*;
@@ -31,10 +34,22 @@ public class GuiIntegrationHarness implements GhidraLaunchable {
         if (!function.getName().equals("password_matches")) throw new AssertionError("Saved rename missing");
         if (!"Replacement".equals(primary.getListing().getComment(CommentType.PLATE, function.getEntryPoint())))
             throw new AssertionError("Saved comment missing");
-        Program imported = project.importProgram(new java.io.File(args[1]));
-        project.saveAs(imported, "/", "second.bin", true);
-        project.close(imported);
-        Program secondary = (Program) project.getRootFolder().getFile("second.bin").getDomainObject(
+        // GhidraProject.importProgram is deprecated for removal since 12.0; use ProgramLoader.
+        // Loaded.save appends a counter instead of overwriting, so drop a previous run's copy
+        // and open the file the save actually created.
+        DomainFile stale = project.getRootFolder().getFile("second.bin");
+        if (stale != null) stale.delete();
+        DomainFile secondFile;
+        try (LoadResults<Program> loaded = ProgramLoader.builder()
+                .source(new java.io.File(args[1]))
+                .project(project.getProject())
+                .projectFolderPath("/")
+                .name("second.bin")
+                .monitor(ghidra.util.task.TaskMonitor.DUMMY)
+                .load()) {
+            secondFile = loaded.getPrimary().save(ghidra.util.task.TaskMonitor.DUMMY);
+        }
+        Program secondary = (Program) secondFile.getDomainObject(
             consumer, true, false, ghidra.util.task.TaskMonitor.DUMMY);
         Address entry = function.getEntryPoint();
         GhidraTool tool = GhidraMCPPlugin.onSwing(() -> {

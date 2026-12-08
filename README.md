@@ -28,7 +28,7 @@ You need Linux, Ghidra 12.2, JDK 25 or newer and Python 3.12 or newer. Install r
 
    ```bash
    python3 -m venv .venv
-   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.6.0-py3-none-any.whl
+   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.7.0-py3-none-any.whl
    ```
 
 3. In the Ghidra project window, choose **File → Install Extensions**, click the green plus button and select the downloaded extension ZIP. Restart Ghidra.
@@ -110,18 +110,18 @@ For a function ending at a trap instruction such as `UD2`:
 
 Bounds: memory reads and preview decoding use at most 65536 bytes per request; listing disassembly is limited to a 65536-byte range. Clear/body operations are limited to 1 MiB; function bodies accept up to 128 ranges. Clearing definitions removes associated references but preserves bytes, function objects and processor context.
 
-After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. Older bridges report `BRIDGE_UPGRADE_REQUIRED` for unsupported operations.
+After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. An older bridge reports `BRIDGE_UPGRADE_REQUIRED` only for an operation that needs a capability it lacks. A behaviour change inside an existing operation is not detected, so after reinstalling the extension check `bridge_version` with `list_instances`.
 
 ## Headless use
 
-1. `import_binary(binary_path="/absolute/path/to/binary")` returns a job ID. Optional `analyze=false` skips initial analysis; optional `language_id` and `compiler_id` select an architecture/compiler for inputs that need it.
+1. `import_binary(binary_path="/absolute/path/to/binary")` returns a job ID. Optional `analyze=false` skips initial analysis; optional `language_id` and `compiler_id` select an architecture/compiler for inputs that need it. Optional `base_address` (hex such as `0x08000000` or `ram:08000000`, requires `language_id`) loads the file as raw bytes at that address with Ghidra's `BinaryLoader`, for firmware and other images with no recognised header. Segmented `segment:offset` addresses (x86 real mode) are not supported. The memory block starts at that address, while the reported `image_base` stays `0`. If Ghidra rejects the address (an unknown space, or out of range for the language), the job fails with `IMPORT_FAILED` instead of loading at the wrong base. Optional `analysis_timeout_seconds` (1–86400, requires analysis) replaces `GHIDRA_MCP_ANALYSIS_TIMEOUT` for this import, and `get_job` reports it as `analysis.timeout_seconds`.
 2. Poll `get_job(job_id=...)`. While auto-analysis runs, `analysis` reports the active analyzer and how long it has run, queued tasks, the slowest completed analyzers, and function/instruction/data counts. It refreshes every two seconds; a growing `seconds_since_update` means the import JVM has stopped reporting. Analysis that hits `timeout_seconds` finishes with `analysis.state` `timed_out_or_cancelled` and the program is left partially analyzed. The main imported program is not re-analyzed when the worker opens it. Secondary programs from container formats, such as extra APK DEX files, are not covered by the import timeout or by progress reporting. The worker analyzes them during `starting_bridge`, before the session exists, with no Ghidra time limit; if that takes longer than 300 s the job fails with `STARTUP_TIMEOUT` and the worker is stopped. If the packaged progress script is missing, the job carries a `warnings` entry: progress is unavailable and a timed-out main program is re-analyzed the same way. If the import process stops before analysis ends, `analysis.state` reads `interrupted`; `unreported` means the import process exited cleanly but the end of analysis was not observed. Usually no analysis task was queued; rarely, an error outside an analyzer ended analysis early or the final snapshot could not be written. The whole import phase is allowed `timeout_seconds` plus 300 s for loading and saving, after which the job fails with `IMPORT_TIMEOUT`. On completion, `result.session_id` is ready for the same inspection/edit tools used in GUI sessions. `result.programs` lists all imported programs. Container formats such as multi-DEX APKs can produce several programs; use `open_session(instance_id=result.instance_id, program_id=...)` to inspect each one. The default session targets the first program Ghidra opens; it does not identify the application entry point automatically.
 3. For further auto-analysis, call `start_analysis(session_id=...)` and poll its job. Cancellation is cooperative and may leave partial analysis changes.
 4. `save_program` persists changes. `close_session(save=true)` also saves. `close_session(save=false)` discards edits made since the last save when closing the final session of an owned headless worker.
 
 Initial import/analysis finishes and saves a baseline before the persistent worker opens it. The default worker limit is one per Python server. Set `GHIDRA_MCP_MAX_WORKERS` to a positive integer (for example `2`) before starting the server to allow concurrent imports and independent headless sessions. Each worker uses up to the configured Java heap (`GHIDRA_MAXMEM`, default `1G`) plus JVM overhead and two analysis CPUs. Close every session attached to a worker to release it. Imports reclaim slots from all exited workers. `get_job` does the same, but only when its own job's worker has exited. A completed job reports `session_alive`; when false, `stage` is `worker_stopped` (with `worker_exit_code`) or `session_closed`, and its `session_id` is no longer usable; closing an owned worker also cleans up after a lost shutdown reply. Explicit `BUSY` refusals and failed saves preserve the session. Closing the MCP server stops workers it owns and leaves GUI instances running. Closing a GUI session detaches it; it does not discard that GUI program's edits.
 
-Artifacts and logs are stored under a private `~/.codex/scratchpads/ghidra-mcp-<id>/` directory. Ghidra rejects project paths containing hidden directory components, so `~/ghidra-mcp-workspaces/<job-id>` is a symlink to each project's scratchpad directory. The completed job returns both `project_directory` (the visible alias) and `artifact_directory` (the real storage). Use the visible alias when opening its `project.gpr` in Ghidra after closing the worker. Aliases and saved artifacts remain available after shutdown.
+Artifacts and logs are stored under a private `~/.local/state/ghidra-mcp/session-<id>/` directory (`$XDG_STATE_HOME/ghidra-mcp/` when that is set). Ghidra rejects project paths containing hidden directory components, so `~/ghidra-mcp-workspaces/<job-id>` is a symlink to each project's artifact directory. The completed job returns both `project_directory` (the visible alias) and `artifact_directory` (the real storage). Use the visible alias when opening its `project.gpr` in Ghidra after closing the worker. Aliases and saved artifacts remain available after shutdown.
 
 Reopening an existing project headlessly through a dedicated MCP tool is deferred; reopening it in the GUI and attaching a session is supported. Do not open a project's GUI while its headless worker owns that project.
 
@@ -201,7 +201,7 @@ not required for these Python-side tools.
 | --- | --- |
 | `GHIDRA_INSTALL_DIR` | `~/Downloads/ghidra_12.2_PUBLIC` |
 | `GHIDRA_MCP_RUNTIME_DIR` | `~/.local/run/ghidra-mcp` |
-| `GHIDRA_MCP_WORKSPACE` | A fresh private session directory under `~/.codex/scratchpads` |
+| `GHIDRA_MCP_WORKSPACE` | A fresh private `session-<id>` directory under `${XDG_STATE_HOME:-~/.local/state}/ghidra-mcp` |
 | `GHIDRA_MCP_MAX_WORKERS` | `1` (positive integer; per Python server) |
 | `GHIDRA_MCP_ANALYSIS_TIMEOUT` | `180` (seconds of import auto-analysis per program) |
 | `GHIDRA_MCP_RADARE2` | `r2` (executable name or absolute path) |
@@ -214,20 +214,21 @@ Set the same runtime directory in the Ghidra process and Python server when over
 From the source checkout, build the extension and install the dev dependencies as shown above. The following commands use GCC and write test output to a private directory.
 
 ```bash
-mkdir -p -m 700 "$HOME/.codex/scratchpads/ghidra-mcp-check"
-gcc -g -O0 -fno-pie -no-pie tests/sample.c \
-  -o "$HOME/.codex/scratchpads/ghidra-mcp-check/sample"
+CHECK="${XDG_STATE_HOME:-$HOME/.local/state}/ghidra-mcp/check"
+mkdir -p -m 700 "$CHECK"
+gcc -g -O0 -fno-pie -no-pie tests/sample.c -o "$CHECK/sample"
 .venv/bin/ruff check python scripts tests
-.venv/bin/pytest -q --basetemp="$HOME/.codex/scratchpads/ghidra-mcp-check/pytest"
-.venv/bin/python scripts/smoke-test.py "$HOME/.codex/scratchpads/ghidra-mcp-check/sample"
+.venv/bin/pytest -q --basetemp="$CHECK/pytest"
+.venv/bin/python scripts/smoke-test.py "$CHECK/sample"
 .venv/bin/python scripts/tool-expansion-smoke-test.py
 ```
 
 The headless smoke test launches a real MCP client and JVM, checks queries/edits, authentication, rollback, saving/discard, jobs and cleanup. It prints its private artifact directory and writes `summary.json` with the saved project's visible alias. For GUI coverage, use that alias:
 
 ```bash
+CHECK="${XDG_STATE_HOME:-$HOME/.local/state}/ghidra-mcp/check"
 .venv/bin/python scripts/gui-smoke-test.py "$HOME/ghidra-mcp-workspaces/JOB_ID" \
-  "$HOME/.codex/scratchpads/ghidra-mcp-check/sample"
+  "$CHECK/sample"
 ```
 
 The GUI test requires `Xvfb`, `xvfb-run`, `javac`, and `jar`. It opens a disposable real CodeBrowser on a virtual display and verifies persistence, navigation, selection, tab changes, edits and program closure. It modifies its test project. The test harness is not included in the extension.

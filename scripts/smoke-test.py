@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from ghidra_mcp.backend import state_dir
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 async def main():
     binary = Path(sys.argv[1]).resolve()
-    scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-smoke-{uuid4().hex[:12]}"
+    scratch = state_dir() / f"smoke-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     env = {
         **os.environ,

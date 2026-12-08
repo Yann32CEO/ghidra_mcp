@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+from ghidra_mcp.backend import state_dir
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -27,7 +28,7 @@ def plus(address, amount):
 
 
 async def main():
-    scratch = Path.home() / ".codex/scratchpads" / f"ghidra-mcp-repair-{uuid4().hex[:12]}"
+    scratch = state_dir() / f"repair-{uuid4().hex[:12]}"
     scratch.mkdir(mode=0o700, parents=True)
     archive = max((ROOT / "java/dist").glob("*.zip"), key=lambda p: p.stat().st_mtime)
     with zipfile.ZipFile(archive) as z:

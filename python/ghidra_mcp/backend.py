@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import stat
 import time
@@ -44,12 +45,69 @@ OPERATION_CAPABILITIES = {
 SCRIPTS = Path(__file__).resolve().parent / "ghidra_scripts"
 PROGRESS_SCRIPT = SCRIPTS / "McpAnalysisProgress.java"
 PROGRESS_FILE = "analysis-progress.json"
+MAX_ANALYSIS_TIMEOUT = 86400
+# Ghidra 12.2 ProgramLoader's message for a loader option it could not apply.
+LOADER_OPTION_REJECTED = b'Failed to apply "-loader-'
+LOG_POLL_SECONDS = 0.5
+_BASE_ADDRESS = re.compile(r"(?:([A-Za-z_][A-Za-z0-9_]{0,31}):)?(?:0[xX])?([0-9a-fA-F]{1,16})")
 
 
 class BridgeError(Exception):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+class LogScanner:
+    """Searches a growing log for a byte pattern, reading only what was appended."""
+
+    def __init__(self, log: Path | None, pattern: bytes):
+        self.log, self.pattern = log, pattern
+        self.offset, self.tail = 0, b""
+
+    def found(self) -> bool:
+        if self.log is None:
+            return False
+        try:
+            with self.log.open("rb") as handle:
+                handle.seek(self.offset)
+                chunk = handle.read()
+        except OSError:
+            return False
+        self.offset += len(chunk)
+        data = self.tail + chunk
+        if self.pattern in data:
+            return True
+        # Keep enough to catch a match split across two reads.
+        self.tail = data[-(len(self.pattern) - 1) :]
+        return False
+
+
+def state_dir() -> Path:
+    """Default root for workspaces, test artifacts and backups.
+
+    $XDG_STATE_HOME/ghidra-mcp, else ~/.local/state/ghidra-mcp. The XDG spec ignores a
+    relative XDG_STATE_HOME, and so does this.
+    """
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    root = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local/state"
+    return root / "ghidra-mcp"
+
+
+def base_address_argument(value: str) -> str:
+    """Normalize a raw-import base address to a form Ghidra parses; reject anything else.
+
+    Accepts hex with or without 0x, optionally space-qualified (ram:08000000). The result
+    can never start with '-', so it cannot be read as an analyzeHeadless switch.
+    """
+    match = _BASE_ADDRESS.fullmatch(value.strip())
+    if match is None:
+        raise BridgeError(
+            "INVALID_ARGUMENT",
+            "base_address must be hex such as 0x08000000 or ram:08000000",
+        )
+    space, offset = match.group(1), int(match.group(2), 16)
+    return f"{space}:{offset:x}" if space else f"0x{offset:x}"
 
 
 def private_dir(path: Path) -> Path:
@@ -74,10 +132,7 @@ class Config:
     )
     workspace: Path = field(
         default_factory=lambda: Path(
-            os.environ.get(
-                "GHIDRA_MCP_WORKSPACE",
-                str(Path.home() / ".codex/scratchpads" / f"ghidra-mcp-{uuid4().hex[:12]}"),
-            )
+            os.environ.get("GHIDRA_MCP_WORKSPACE", str(state_dir() / f"session-{uuid4().hex[:12]}"))
         )
     )
     max_workers: int = field(
@@ -209,6 +264,8 @@ class Manager:
         self.jobs: dict[str, dict] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self.analysis_jobs: dict[str, tuple[str, str]] = {}
+        # Per-import analysis bound in seconds, keyed by import job ID.
+        self.analysis_timeouts: dict[str, int] = {}
         self.worker_lock = asyncio.Lock()
         from .debugger import DebuggerManager
 
@@ -339,7 +396,7 @@ class Manager:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
         data["analysis_seconds"] = round(updated - started, 1)
-        data["timeout_seconds"] = self.config.analysis_timeout
+        data["timeout_seconds"] = self.analysis_timeouts.get(job_id, self.config.analysis_timeout)
         if data.get("state") == "analyzing":
             if job["state"] == "running" and job["stage"] == "import_and_analysis":
                 # Snapshots refresh every 2 s; a growing age means the import JVM stopped reporting.
@@ -445,10 +502,19 @@ class Manager:
         analyze: bool = True,
         language_id: str | None = None,
         compiler_id: str | None = None,
+        base_address: str | None = None,
+        analysis_timeout_seconds: int | None = None,
     ) -> dict:
         async with self.worker_lock:
             await self._reap_dead_workers()
-            return self._queue_import(binary_path, analyze, language_id, compiler_id)
+            return self._queue_import(
+                binary_path,
+                analyze,
+                language_id,
+                compiler_id,
+                base_address,
+                analysis_timeout_seconds,
+            )
 
     def _queue_import(
         self,
@@ -456,12 +522,37 @@ class Manager:
         analyze: bool,
         language_id: str | None,
         compiler_id: str | None,
+        base_address: str | None = None,
+        analysis_timeout_seconds: int | None = None,
     ) -> dict:
         binary = Path(binary_path).expanduser().resolve(strict=True)
         if not binary.is_file():
             raise BridgeError("INVALID_ARGUMENT", "binary_path must be a file")
         if compiler_id and not language_id:
             raise BridgeError("INVALID_ARGUMENT", "compiler_id requires language_id")
+        if base_address is not None:
+            # Only Ghidra's raw BinaryLoader takes a base address, and a raw load has no
+            # header to infer the architecture from.
+            if not language_id:
+                raise BridgeError(
+                    "INVALID_ARGUMENT", "base_address loads the file raw and requires language_id"
+                )
+            base_address = base_address_argument(base_address)
+        if analysis_timeout_seconds is not None:
+            if not analyze:
+                raise BridgeError(
+                    "INVALID_ARGUMENT", "analysis_timeout_seconds requires analyze=true"
+                )
+            if (
+                isinstance(analysis_timeout_seconds, bool)
+                or not isinstance(analysis_timeout_seconds, int)
+                or not 1 <= analysis_timeout_seconds <= MAX_ANALYSIS_TIMEOUT
+            ):
+                raise BridgeError(
+                    "INVALID_ARGUMENT",
+                    f"analysis_timeout_seconds must be an integer from 1 to {MAX_ANALYSIS_TIMEOUT}",
+                )
+        timeout = analysis_timeout_seconds or self.config.analysis_timeout
         if len(self.workers) >= self.config.max_workers:
             raise BridgeError(
                 "WORKER_LIMIT",
@@ -481,10 +572,44 @@ class Manager:
             "started_at": time.time(),
             "log_path": str(worker.log),
         }
+        self.analysis_timeouts[jid] = timeout
         self.tasks[jid] = asyncio.create_task(
-            self._import(worker, binary, analyze, language_id, compiler_id)
+            self._import(worker, binary, analyze, language_id, compiler_id, base_address)
         )
         return dict(self.jobs[jid])
+
+    async def _wait_import(
+        self, worker: Worker, job: dict, budget: float, rejected: LogScanner | None, refusal: str
+    ) -> int:
+        """Wait for the import JVM; with a scanner, fail as soon as Ghidra logs the refusal.
+
+        Ghidra keeps going after rejecting a loader option, analysis included, so waiting for
+        the exit would hold the worker slot for the whole analysis bound.
+        """
+        assert worker.process
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget
+        waiter = asyncio.ensure_future(worker.process.wait())
+        try:
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise BridgeError(
+                        "IMPORT_TIMEOUT",
+                        f"Import did not finish within {budget:g}s; see {worker.log}",
+                    )
+                poll = min(remaining, LOG_POLL_SECONDS) if rejected else remaining
+                done, _ = await asyncio.wait({waiter}, timeout=poll)
+                if done:
+                    job["import_exit_code"] = waiter.result()
+                # Scan after an exit too: the line can land just before the JVM ends.
+                if rejected is not None and await asyncio.to_thread(rejected.found):
+                    raise BridgeError("IMPORT_FAILED", refusal)
+                if done:
+                    return waiter.result()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
 
     @staticmethod
     def _same_process_group(pid: int | None, group: int) -> bool:
@@ -519,12 +644,14 @@ class Manager:
         analyze: bool,
         language_id: str | None,
         compiler_id: str | None,
+        base_address: str | None = None,
     ):
         job = self.jobs[worker.job_id]
         directory = self.config.workspace / worker.job_id
+        timeout = self.analysis_timeouts.get(worker.job_id, self.config.analysis_timeout)
         try:
             # Ghidra's ProjectLocator rejects ANY path component starting with '.'.
-            # Alias only the project location; actual artifacts remain in the private scratchpad.
+            # Alias only the project location; actual artifacts remain in the private workspace.
             aliases = private_dir(Path.home() / "ghidra-mcp-workspaces")
             project_location = aliases / worker.job_id
             project_location.symlink_to(directory.resolve(), target_is_directory=True)
@@ -542,7 +669,7 @@ class Manager:
                 "-max-cpu",
                 "2",
                 "-analysisTimeoutPerFile",
-                str(self.config.analysis_timeout),
+                str(timeout),
                 "-log",
                 str(directory / "ghidra.log"),
             ]
@@ -569,18 +696,23 @@ class Manager:
                 args.extend(["-processor", language_id])
             if compiler_id:
                 args.extend(["-cspec", compiler_id])
+            if base_address:
+                args.extend(["-loader", "BinaryLoader", "-loader-baseAddr", base_address])
             await self._spawn(worker, args)
             assert worker.process
             # Ghidra enforces the analysis timeout itself; allow it plus load and save time.
-            budget = self.config.startup_timeout + (self.config.analysis_timeout if analyze else 0)
-            try:
-                code = await asyncio.wait_for(worker.process.wait(), budget)
-            except TimeoutError:
-                raise BridgeError(
-                    "IMPORT_TIMEOUT",
-                    f"Import did not finish within {budget:g}s; see {worker.log}",
-                ) from None
-            job["import_exit_code"] = code
+            budget = self.config.startup_timeout + (timeout if analyze else 0)
+            # Ghidra logs a rejected loader option, loads at its default base and still exits
+            # 0; a program at the wrong address must never be handed out as ready.
+            rejected = LogScanner(worker.log, LOADER_OPTION_REJECTED) if base_address else None
+            code = await self._wait_import(
+                worker,
+                job,
+                budget,
+                rejected,
+                f"Ghidra rejected base_address {base_address} for {language_id} "
+                f"(unknown space or out of range); see {worker.log}",
+            )
             if code != 0:
                 raise BridgeError("IMPORT_FAILED", f"Headless exited {code}; see {worker.log}")
             job["stage"] = "starting_bridge"

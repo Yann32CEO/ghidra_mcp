@@ -8,7 +8,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from .backend import Manager
+from .backend import MAX_ANALYSIS_TIMEOUT, Manager
 
 Limit = Annotated[int, Field(ge=1, le=1000)]
 Offset = Annotated[int, Field(ge=0, le=10000000)]
@@ -322,9 +322,24 @@ async def import_binary(
     analyze: bool = True,
     language_id: str | None = None,
     compiler_id: str | None = None,
+    base_address: str | None = None,
+    # strict: lax mode would turn JSON true into 1 and "60"/60.0 into 60.
+    analysis_timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_ANALYSIS_TIMEOUT)]
+    | None = None,
 ) -> dict:
-    """Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary."""
-    return await call(ctx, "import_binary", binary_path, analyze, language_id, compiler_id)
+    """Import a local binary into a new dedicated project. Returns a job; get_job yields its session when ready. Does not execute the binary.
+
+    base_address (hex, e.g. 0x08000000 or ram:08000000) loads the file as raw bytes at that address with Ghidra's BinaryLoader, ignoring any file format; it requires language_id. The memory block starts there; the reported image_base stays 0. analysis_timeout_seconds overrides the server's per-import analysis bound (GHIDRA_MCP_ANALYSIS_TIMEOUT, default 180) for this import; it requires analyze=true."""
+    return await call(
+        ctx,
+        "import_binary",
+        binary_path,
+        analyze,
+        language_id,
+        compiler_id,
+        base_address,
+        analysis_timeout_seconds,
+    )
 
 
 @mcp.tool(annotations=EDIT)

@@ -516,3 +516,341 @@ def test_config_keeps_symlinked_workspace_refusable(tmp_path):
     (tmp_path / "link").symlink_to(target)
     with pytest.raises(BridgeError, match="INVALID_DIRECTORY"):
         Manager(Config(runtime=tmp_path / "rt", workspace=tmp_path / "link"))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0x08000000", "0x8000000"),
+        ("08000000", "0x8000000"),
+        ("  0X1F  ", "0x1f"),
+        ("ram:0x08000000", "ram:8000000"),
+        ("code:00FF", "code:ff"),
+        ("ffffffffffffffff", "0xffffffffffffffff"),
+    ],
+)
+def test_base_address_argument_normalizes_hex(value, expected):
+    from ghidra_mcp.backend import base_address_argument
+
+    assert base_address_argument(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "0x", "ram:", "-loader", "0x1 -x", "1ffffffffffffffff", "zz:-1", "0xg", "1:2", "a:b:1"],
+)
+def test_base_address_argument_rejects_non_hex(value):
+    from ghidra_mcp.backend import base_address_argument
+
+    with pytest.raises(BridgeError, match="INVALID_ARGUMENT"):
+        base_address_argument(value)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"base_address": "0x8000000"}, "requires language_id"),
+        ({"base_address": "-loader", "language_id": "ARM:LE:32:v7"}, "base_address must be hex"),
+        ({"analysis_timeout_seconds": 60, "analyze": False}, "requires analyze=true"),
+        ({"analysis_timeout_seconds": 0}, "from 1 to 86400"),
+        ({"analysis_timeout_seconds": 86401}, "from 1 to 86400"),
+        ({"analysis_timeout_seconds": True}, "from 1 to 86400"),
+        ({"analysis_timeout_seconds": 1.5}, "from 1 to 86400"),
+    ],
+)
+async def test_import_rejects_invalid_raw_options_before_reserving_worker(
+    tmp_path, kwargs, message
+):
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        with pytest.raises(BridgeError, match=message):
+            await manager.import_binary(str(binary), **kwargs)
+        assert not manager.workers and not manager.jobs and not manager.analysis_timeouts
+    finally:
+        await manager.close()
+
+
+async def test_import_passes_raw_base_address_and_per_import_timeout(tmp_path):
+    argv = tmp_path / "argv"
+    fake = _fake_headless(tmp_path, f'printf "%s\\n" "$@" >> {argv}; exit 7')
+    manager = Manager(
+        Config(
+            ghidra=fake,
+            runtime=tmp_path / "runtime",
+            workspace=tmp_path / "workspace",
+            analysis_timeout=42,
+        )
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    jobs = []
+    try:
+        job = await manager.import_binary(
+            str(binary),
+            language_id="ARM:LE:32:v7",
+            base_address="0x08000000",
+            analysis_timeout_seconds=900,
+        )
+        jobs.append(job["job_id"])
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        args = argv.read_text().splitlines()
+        argv.unlink()
+        assert args[args.index("-loader") + 1] == "BinaryLoader"
+        assert args[args.index("-loader-baseAddr") + 1] == "0x8000000"
+        assert args[args.index("-processor") + 1] == "ARM:LE:32:v7"
+        assert args[args.index("-analysisTimeoutPerFile") + 1] == "900"
+        # Without the options the import keeps format detection and the server default.
+        job = await manager.import_binary(str(binary))
+        jobs.append(job["job_id"])
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        args = argv.read_text().splitlines()
+        assert "-loader" not in args and "-loader-baseAddr" not in args
+        assert args[args.index("-analysisTimeoutPerFile") + 1] == "42"
+    finally:
+        await manager.close()
+        for jid in jobs:
+            (Path.home() / "ghidra-mcp-workspaces" / jid).unlink(missing_ok=True)
+
+
+async def test_rejected_base_address_fails_import_before_bridge(tmp_path):
+    # Ghidra 12.2 logs a rejected loader option, loads at its default base and exits 0.
+    calls = tmp_path / "calls"
+    fake = _fake_headless(
+        tmp_path,
+        f'echo "$@" >> {calls}\n'
+        'echo \'ERROR Failed to apply "-loader-baseAddr" to "Base Address" '
+        '(old: "null", bad: "zz:1234") (ProgramLoader)\'\nexit 0',
+    )
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="zz:1234"
+        )
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        status = await manager.get_job(job["job_id"])
+        assert status["state"] == "failed" and status["error"]["code"] == "IMPORT_FAILED"
+        assert "rejected base_address zz:1234" in status["error"]["message"]
+        assert status["import_exit_code"] == 0 and not manager.workers
+        assert len(calls.read_text().splitlines()) == 1  # the bridge phase never started
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+async def test_loader_error_without_base_address_does_not_fail_import(tmp_path):
+    # The log check guards only the option this server passed; other loader noise is Ghidra's.
+    calls = tmp_path / "calls"
+    fake = _fake_headless(
+        tmp_path,
+        f'echo "$@" >> {calls}\n'
+        'case "$*" in *-process*) exit 9;; esac\n'
+        "echo 'ERROR Failed to apply \"-loader-x\"'\nexit 0",
+    )
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(str(binary))
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "WORKER_FAILED"  # reached the bridge phase
+        assert len(calls.read_text().splitlines()) == 2
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+async def test_per_import_timeout_sets_import_budget_and_reported_bound(tmp_path):
+    fake = _fake_headless(tmp_path, "exec sleep 30")
+    manager = Manager(
+        Config(
+            ghidra=fake,
+            runtime=tmp_path / "runtime",
+            workspace=tmp_path / "workspace",
+            startup_timeout=0.5,
+            analysis_timeout=600,
+        )
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    try:
+        job = await manager.import_binary(str(binary), analysis_timeout_seconds=1)
+        path = manager.config.workspace / job["job_id"] / "analysis-progress.json"
+        path.write_text(
+            json.dumps({"state": "analyzing", "started_at_ms": 0, "updated_at_ms": 1000})
+        )
+        assert (await manager.get_job(job["job_id"]))["analysis"]["timeout_seconds"] == 1
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 15)
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_TIMEOUT"
+        assert "1.5s" in status["error"]["message"]
+        assert status["analysis"]["timeout_seconds"] == 1
+    finally:
+        await manager.close()
+        (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+def test_state_dir_follows_xdg_and_ignores_relative(monkeypatch, tmp_path):
+    from ghidra_mcp.backend import state_dir
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert state_dir() == tmp_path / "state/ghidra-mcp"
+    for value in ("relative/state", ""):
+        monkeypatch.setenv("XDG_STATE_HOME", value)
+        assert state_dir() == Path.home() / ".local/state/ghidra-mcp"
+    monkeypatch.delenv("XDG_STATE_HOME")
+    assert state_dir() == Path.home() / ".local/state/ghidra-mcp"
+
+
+def test_default_workspace_is_a_fresh_session_under_state_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("GHIDRA_MCP_WORKSPACE", raising=False)
+    first, second = Config().workspace, Config().workspace
+    assert first.parent == second.parent == tmp_path / "state/ghidra-mcp"
+    assert first.name.startswith("session-") and first != second
+
+
+async def test_rejected_base_address_stops_import_while_ghidra_keeps_analyzing(tmp_path):
+    # Ghidra goes on to analyze after rejecting the option; the slot must not wait for that.
+    fake = _fake_headless(
+        tmp_path,
+        'echo \'ERROR Failed to apply "-loader-baseAddr" to "Base Address"\'\nexec sleep 60',
+    )
+    manager = Manager(
+        Config(
+            ghidra=fake,
+            runtime=tmp_path / "runtime",
+            workspace=tmp_path / "workspace",
+            analysis_timeout=600,
+        )
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="zz:1234"
+        )
+        start = asyncio.get_running_loop().time()
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 10)
+        assert asyncio.get_running_loop().time() - start < 5
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_FAILED"
+        assert "rejected base_address" in status["error"]["message"]
+        assert "import_exit_code" not in status  # stopped, not waited for
+        assert not manager.workers
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+def test_log_scanner_reads_incrementally_and_matches_across_reads(tmp_path):
+    from ghidra_mcp.backend import LOADER_OPTION_REJECTED, LogScanner
+
+    log = tmp_path / "worker.log"
+    scanner = LogScanner(log, LOADER_OPTION_REJECTED)
+    assert not scanner.found()  # missing file is not a match
+    log.write_bytes(b"INFO import\nERROR Failed to ap")
+    assert not scanner.found()
+    with log.open("ab") as handle:
+        handle.write(b'ply "-loader-baseAddr" to "Base Address"\n')
+    assert scanner.found()
+    assert not LogScanner(None, LOADER_OPTION_REJECTED).found()
+
+
+def _validate_like_fastmcp(arguments):
+    # FastMCP's call_fn_with_arg_validation: pre_parse_json, then model_validate.
+    from ghidra_mcp.server import mcp
+
+    meta = mcp._tool_manager.get_tool("import_binary").fn_metadata
+    return meta.arg_model.model_validate(meta.pre_parse_json(arguments))
+
+
+@pytest.mark.parametrize("value", [True, "60", "true", 60.0, "60.0", 0, 86401, 1.5])
+def test_mcp_layer_rejects_coerced_analysis_timeout(value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
+
+
+@pytest.mark.parametrize("value", [1, 60, 86400, None])
+def test_mcp_layer_accepts_integer_analysis_timeout(value):
+    args = _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
+    assert args.analysis_timeout_seconds == value
+
+
+async def test_rejected_base_address_reported_even_when_ghidra_exits_nonzero(tmp_path):
+    # The refusal is the root cause, so it wins over the generic "Headless exited N".
+    fake = _fake_headless(
+        tmp_path, 'echo \'ERROR Failed to apply "-loader-baseAddr" to "Base Address"\'\nexit 3'
+    )
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="zz:1234"
+        )
+        await asyncio.wait_for(manager.tasks[job["job_id"]], 5)
+        status = await manager.get_job(job["job_id"])
+        assert status["error"]["code"] == "IMPORT_FAILED"
+        assert "rejected base_address zz:1234" in status["error"]["message"]
+        assert "Headless exited" not in status["error"]["message"]
+        assert status["import_exit_code"] == 3 and not manager.workers
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("how", ["cancel_job", "close_manager"])
+async def test_cancel_during_base_address_poll_stops_import(tmp_path, how):
+    import os
+
+    pidfile = tmp_path / "pid"
+    fake = _fake_headless(tmp_path, f"echo $$ > {pidfile}\nexec sleep 60")
+    manager = Manager(
+        Config(ghidra=fake, runtime=tmp_path / "runtime", workspace=tmp_path / "workspace")
+    )
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"test")
+    job = None
+    try:
+        job = await manager.import_binary(
+            str(binary), language_id="ARM:LE:32:v7", base_address="0x8000000"
+        )
+        task = manager.tasks[job["job_id"]]
+        for _ in range(100):  # wait until the JVM stand-in runs and the poll loop has spun
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1.2)  # at least two 0.5 s polls
+        assert not task.done()
+        pid = int(pidfile.read_text())
+        if how == "cancel_job":
+            status = await manager.get_job(job["job_id"], cancel=True)
+            assert status["state"] == "cancelled"
+        else:
+            await asyncio.wait_for(manager.close(), 15)
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 15)
+        assert manager.jobs[job["job_id"]]["state"] == "cancelled"
+        assert not manager.workers
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)  # the import process group was stopped, not orphaned
+    finally:
+        await manager.close()
+        if job:
+            (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)

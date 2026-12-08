@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghidra-local-mcp"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local MCP integration for Ghidra GUI and headless analysis"
 readme = "README.md"
 license = "MIT"
