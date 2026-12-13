@@ -178,3 +178,47 @@ async def test_cancelled_continue_closes_and_reaps_inferior(debugger):
         await pending
     assert (await manager.status(sid))["state"] == "closed"
     assert not Path(f"/proc/{launch['pid']}").exists()
+
+
+async def test_concurrent_calls_on_stopped_session_queue(debugger):
+    # Regression: parallel reads used to fail with "Requires a stopped process; state=stopped".
+    manager, binary, symbols = debugger
+    launch = await manager.launch(str(binary), stdin_hex="00ff0a0d80c3411b")
+    sid = launch["debug_session_id"]
+    address = symbols["input_bytes"]
+    reads = await asyncio.gather(
+        manager.read_memory(sid, address, 8),
+        manager.read_memory(sid, symbols["checkpoint"], 4),
+        manager.registers(sid),
+        manager.memory_map(sid),
+        manager.read_memory(sid, address, 8),
+    )
+    assert reads[0]["hex"] == reads[4]["hex"]
+    assert reads[2]["registers"]["rip"] and reads[3]["mappings"]
+    await manager.close_session(sid)
+
+
+async def test_busy_session_times_out_with_clear_error(debugger, monkeypatch):
+    manager, binary, symbols = debugger
+    monkeypatch.setattr("ghidra_mcp.debugger.BUSY_WAIT_SECONDS", 0.2)
+    sid = (await manager.launch(str(binary)))["debug_session_id"]
+    session = manager.get(sid)
+    async with session.lock:  # another call holds the session
+        with pytest.raises(BridgeError, match="DEBUG_BUSY"):
+            await manager.registers(sid)
+    assert (await manager.registers(sid))["registers"]
+    await manager.close_session(sid)
+
+
+async def test_waiting_call_rechecks_state_after_close(debugger):
+    manager, binary, _ = debugger
+    sid = (await manager.launch(str(binary)))["debug_session_id"]
+    session = manager.get(sid)
+    await session.lock.acquire()
+    waiting = asyncio.create_task(manager.registers(sid))
+    await asyncio.sleep(0.1)
+    await manager.close_session(sid)
+    session.lock.release()
+    with pytest.raises(BridgeError, match="DEBUG_STATE"):
+        await waiting
+    assert not session.lock.locked()
