@@ -64,7 +64,7 @@
   },
   {
     "name": "close_session",
-    "description": "Detach a session; stop its owned headless worker if last attachment. save=False discards unsaved headless edits.",
+    "description": "Detach a session; stop its owned headless worker if last attachment. save=False discards unsaved headless edits. stop_worker=True also stops a headless worker this server did not start (list_instances owned_by_this_server=false, e.g. left by an earlier server); never a GUI.",
     "inputSchema": {
       "properties": {
         "session_id": {
@@ -74,6 +74,11 @@
         "save": {
           "default": false,
           "title": "Save",
+          "type": "boolean"
+        },
+        "stop_worker": {
+          "default": false,
+          "title": "Stop Worker",
           "type": "boolean"
         }
       },
@@ -114,7 +119,7 @@
   },
   {
     "name": "list_functions",
-    "description": "List functions by case-insensitive name substring, with offset pagination.",
+    "description": "List functions by case-insensitive name substring, with offset pagination. exclude_thunks drops PLT stubs and <EXTERNAL> entries; compact returns only address, name, size and thunk (no signature or body_ranges). Both need bridge 0.5.0+.",
     "inputSchema": {
       "properties": {
         "session_id": {
@@ -139,6 +144,16 @@
           "minimum": 1,
           "title": "Limit",
           "type": "integer"
+        },
+        "exclude_thunks": {
+          "default": false,
+          "title": "Exclude Thunks",
+          "type": "boolean"
+        },
+        "compact": {
+          "default": false,
+          "title": "Compact",
+          "type": "boolean"
         }
       },
       "required": [
@@ -182,7 +197,7 @@
   },
   {
     "name": "decompile_function",
-    "description": "Decompile the function containing address, with bounded time and output.",
+    "description": "Decompile the function containing address, with bounded time and output. Covers only the existing function body and control flow: missing code needs independent byte decoding and explicit analysis repair, and exception-driven control flow is not modelled.",
     "inputSchema": {
       "properties": {
         "session_id": {
@@ -257,7 +272,7 @@
   },
   {
     "name": "search_strings",
-    "description": "Search Ghidra's defined strings by case-insensitive substring; not a raw byte scan.",
+    "description": "Search strings by case-insensitive substring. By default: Ghidra's defined strings in loaded memory (bridge 0.5.0+ skips non-loaded sections such as .comment/.strtab unless include_non_loaded). raw=True instead scans initialized bytes for printable UTF-8 runs of at least min_length characters, finding text Ghidra cut short at non-ASCII bytes or never defined. raw and include_non_loaded need bridge 0.5.0+.",
     "inputSchema": {
       "properties": {
         "session_id": {
@@ -281,6 +296,23 @@
           "maximum": 1000,
           "minimum": 1,
           "title": "Limit",
+          "type": "integer"
+        },
+        "include_non_loaded": {
+          "default": false,
+          "title": "Include Non Loaded",
+          "type": "boolean"
+        },
+        "raw": {
+          "default": false,
+          "title": "Raw",
+          "type": "boolean"
+        },
+        "min_length": {
+          "default": 4,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Min Length",
           "type": "integer"
         }
       },
@@ -1238,7 +1270,7 @@
   },
   {
     "name": "apply_data_type",
-    "description": "Apply a fixed-size existing datatype at an initialized address. Conflicting listing units must be cleared first.",
+    "description": "Apply an existing or built-in datatype at an initialized address; conflicting listing units must be cleared first, and a refused call does not change the revision. Bridge 0.5.0+ also accepts arrays as a [N] suffix (/char[16], /MCP/Entry[4][2]) and variable-length types such as /string (program charset) or /string-utf8, sized from the terminator in memory or by an explicit length.",
     "inputSchema": {
       "properties": {
         "session_id": {
@@ -1254,6 +1286,20 @@
           "minLength": 2,
           "title": "Data Type Path",
           "type": "string"
+        },
+        "length": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Length"
         }
       },
       "required": [

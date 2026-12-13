@@ -854,3 +854,173 @@ async def test_cancel_during_base_address_poll_stops_import(tmp_path, how):
         await manager.close()
         if job:
             (Path.home() / "ghidra-mcp-workspaces" / job["job_id"]).unlink(missing_ok=True)
+
+
+def _foreign_worker(manager, process, mode="headless", shutdown_error=None, kill_on_shutdown=True):
+    """A bridge this manager did not start: a session on it, but no Worker entry."""
+    from unittest.mock import AsyncMock
+
+    from ghidra_mcp.backend import Session
+
+    client = AsyncMock()
+    client.health.return_value = {"instance_id": "foreign", "mode": mode, "pid": process.pid}
+
+    async def call(operation, *args, **kwargs):
+        assert operation == "shutdown"
+        if shutdown_error:
+            raise BridgeError(shutdown_error, "simulated")
+        if kill_on_shutdown:
+            process.kill()
+        return {"stopping": True}
+
+    client.call.side_effect = call
+    manager.clients["foreign"] = client
+    manager.sessions["session"] = Session("foreign", "program")
+    return client
+
+
+async def test_close_session_stops_foreign_headless_worker_only_on_request(tmp_path):
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    try:
+        client = _foreign_worker(manager, process)
+        # Default: detach only; the foreign worker keeps running.
+        assert (await manager.close_session("session"))["worker_stopped"] is False
+        assert process.returncode is None and "foreign" in manager.clients
+        client.call.assert_not_called()
+
+        _foreign_worker(manager, process)
+        result = await manager.close_session("session", stop_worker=True)
+        assert result == {"closed": True, "saved": False, "worker_stopped": True}
+        await asyncio.wait_for(process.wait(), 5)
+        assert not manager.sessions and "foreign" not in manager.clients
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        await manager.close()
+
+
+@pytest.mark.parametrize("mode, error", [("gui", None), ("headless", "BUSY")])
+async def test_stop_worker_refuses_gui_and_busy_bridges(tmp_path, mode, error):
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    try:
+        client = _foreign_worker(manager, process, mode=mode, shutdown_error=error)
+        expected = "UNSUPPORTED_CAPABILITY" if mode == "gui" else "BUSY"
+        with pytest.raises(BridgeError, match=expected):
+            await manager.close_session("session", stop_worker=True)
+        assert process.returncode is None and "session" in manager.sessions
+        if mode == "gui":
+            client.call.assert_not_called()
+    finally:
+        process.kill()
+        await process.wait()
+        await manager.close()
+
+
+async def test_stop_worker_reports_a_worker_that_does_not_exit(tmp_path, monkeypatch):
+    from ghidra_mcp import backend
+
+    monkeypatch.setattr(backend, "FOREIGN_STOP_SECONDS", 0.5)
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    try:
+        _foreign_worker(manager, process, kill_on_shutdown=False)
+        with pytest.raises(BridgeError, match="WORKER_STOP_FAILED"):
+            await manager.close_session("session", stop_worker=True)
+        assert "session" in manager.sessions
+    finally:
+        process.kill()
+        await process.wait()
+        await manager.close()
+
+
+async def test_list_instances_marks_workers_owned_by_this_server(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from ghidra_mcp.backend import Worker
+
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    for iid in ("mine", "foreign"):
+        client = AsyncMock()
+        client.health.return_value = {"instance_id": iid, "mode": "headless"}
+        manager.clients[iid] = client
+    manager.workers["job"] = Worker("job", instance_id="mine")
+    monkeypatch.setattr(
+        manager, "descriptors", lambda: iter([{"instance_id": "mine"}, {"instance_id": "foreign"}])
+    )
+    try:
+        owned = {i["instance_id"]: i["owned_by_this_server"] for i in (await manager.discover())["instances"]}
+        assert owned == {"mine": True, "foreign": False}
+    finally:
+        manager.workers.clear()
+        await manager.close()
+
+
+def test_process_alive_treats_zombies_and_bad_pids_as_gone():
+    import os
+    import subprocess
+    import time
+
+    from ghidra_mcp.backend import process_alive
+
+    assert process_alive(os.getpid())
+    assert not process_alive(None) and not process_alive(-1) and not process_alive(2**22 + 1)
+    child = subprocess.Popen(["/bin/true"])
+    for _ in range(200):  # wait until it has exited but is not yet reaped (a zombie)
+        if Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            break
+        time.sleep(0.01)
+    assert not process_alive(child.pid)
+    child.wait()
+
+
+async def test_decompile_tool_drops_repeated_caveat(monkeypatch):
+    from ghidra_mcp import server
+
+    async def fake_call(ctx, name, *args, **kwargs):
+        return {"code": "int f(void);", "decompiler_message": "", "scope": "x", "analysis_caveat": "y"}
+
+    monkeypatch.setattr(server, "call", fake_call)
+    result = await server.decompile_function("sid", "ram:00401000", ctx=None)
+    assert result == {"code": "int f(void);", "decompiler_message": ""}
+    assert "exception-driven" in server.mcp._tool_manager.get_tool("decompile_function").description
+
+
+@pytest.mark.parametrize(
+    "operation, arguments, expected",
+    [
+        ("list_functions", {"query": "main"}, []),
+        ("list_functions", {"exclude_thunks": True}, ["listing_filters"]),
+        ("list_functions", {"compact": False}, []),
+        ("search_strings", {"raw": True, "min_length": 4}, ["listing_filters"]),
+        ("search_strings", {"include_non_loaded": True}, ["listing_filters"]),
+        ("apply_data_type", {"data_type_path": "/byte"}, ["types"]),
+        ("apply_data_type", {"data_type_path": "/char[16]"}, ["types", "listing_filters"]),
+        ("apply_data_type", {"data_type_path": "/string", "length": 9}, ["types", "listing_filters"]),
+        ("patch_memory", {}, ["memory_patch"]),
+        ("decompile_function", None, []),
+    ],
+)
+def test_new_arguments_require_listing_filters(operation, arguments, expected):
+    from ghidra_mcp.backend import required_capabilities
+
+    assert required_capabilities(operation, arguments) == expected
+
+
+async def test_old_bridge_refuses_new_arguments_before_sending(tmp_path):
+    from ghidra_mcp.backend import BridgeClient
+
+    descriptor = {
+        "endpoint": "http://127.0.0.1:1",
+        "api_version": "1",
+        "token": "t",
+        "capabilities": ["inspect", "types"],
+    }
+    client = BridgeClient(descriptor)
+    try:
+        with pytest.raises(BridgeError, match="listing_filters"):
+            await client.call("search_strings", "prog", {"query": "", "raw": True})
+    finally:
+        await client.close()

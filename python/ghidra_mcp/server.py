@@ -80,9 +80,11 @@ async def open_session(instance_id: str, program_id: str, ctx: Context) -> dict:
 
 
 @mcp.tool(annotations=EDIT)
-async def close_session(session_id: str, ctx: Context, save: bool = False) -> dict:
-    """Detach a session; stop its owned headless worker if last attachment. save=False discards unsaved headless edits."""
-    return await call(ctx, "close_session", session_id, save)
+async def close_session(
+    session_id: str, ctx: Context, save: bool = False, stop_worker: bool = False
+) -> dict:
+    """Detach a session; stop its owned headless worker if last attachment. save=False discards unsaved headless edits. stop_worker=True also stops a headless worker this server did not start (list_instances owned_by_this_server=false, e.g. left by an earlier server); never a GUI."""
+    return await call(ctx, "close_session", session_id, save, stop_worker)
 
 
 @mcp.tool(annotations=READ)
@@ -93,16 +95,21 @@ async def get_program_info(session_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=READ)
 async def list_functions(
-    session_id: str, ctx: Context, query: str = "", offset: Offset = 0, limit: Limit = 100
+    session_id: str,
+    ctx: Context,
+    query: str = "",
+    offset: Offset = 0,
+    limit: Limit = 100,
+    exclude_thunks: bool = False,
+    compact: bool = False,
 ) -> dict:
-    """List functions by case-insensitive name substring, with offset pagination."""
-    return await call(
-        ctx,
-        "operation",
-        session_id,
-        "list_functions",
-        {"query": query, "offset": offset, "limit": limit},
-    )
+    """List functions by case-insensitive name substring, with offset pagination. exclude_thunks drops PLT stubs and <EXTERNAL> entries; compact returns only address, name, size and thunk (no signature or body_ranges). Both need bridge 0.5.0+."""
+    arguments = {"query": query, "offset": offset, "limit": limit}
+    if exclude_thunks:
+        arguments["exclude_thunks"] = True
+    if compact:
+        arguments["compact"] = True
+    return await call(ctx, "operation", session_id, "list_functions", arguments)
 
 
 @mcp.tool(annotations=READ)
@@ -119,8 +126,8 @@ async def decompile_function(
     timeout_seconds: Budget = 30,
     max_chars: MaxChars = 32000,
 ) -> dict:
-    """Decompile the function containing address, with bounded time and output."""
-    return await call(
+    """Decompile the function containing address, with bounded time and output. Covers only the existing function body and control flow: missing code needs independent byte decoding and explicit analysis repair, and exception-driven control flow is not modelled."""
+    result = await call(
         ctx,
         "operation",
         session_id,
@@ -128,6 +135,10 @@ async def decompile_function(
         {"address": address, "timeout_seconds": timeout_seconds, "max_chars": max_chars},
         timeout_seconds + 10,
     )
+    # Bridges up to 0.4.1 repeat this constant caveat in every result; it is in the description.
+    for key in ("scope", "analysis_caveat"):
+        result.pop(key, None)
+    return result
 
 
 @mcp.tool(annotations=READ)
@@ -140,16 +151,22 @@ async def get_disassembly(session_id: str, address: str, ctx: Context, limit: Li
 
 @mcp.tool(annotations=READ)
 async def search_strings(
-    session_id: str, ctx: Context, query: str = "", offset: Offset = 0, limit: Limit = 100
+    session_id: str,
+    ctx: Context,
+    query: str = "",
+    offset: Offset = 0,
+    limit: Limit = 100,
+    include_non_loaded: bool = False,
+    raw: bool = False,
+    min_length: Annotated[int, Field(ge=1, le=4096)] = 4,
 ) -> dict:
-    """Search Ghidra's defined strings by case-insensitive substring; not a raw byte scan."""
-    return await call(
-        ctx,
-        "operation",
-        session_id,
-        "search_strings",
-        {"query": query, "offset": offset, "limit": limit},
-    )
+    """Search strings by case-insensitive substring. By default: Ghidra's defined strings in loaded memory (bridge 0.5.0+ skips non-loaded sections such as .comment/.strtab unless include_non_loaded). raw=True instead scans initialized bytes for printable UTF-8 runs of at least min_length characters, finding text Ghidra cut short at non-ASCII bytes or never defined. raw and include_non_loaded need bridge 0.5.0+."""
+    arguments = {"query": query, "offset": offset, "limit": limit}
+    if include_non_loaded:
+        arguments["include_non_loaded"] = True
+    if raw:
+        arguments.update(raw=True, min_length=min_length)
+    return await call(ctx, "operation", session_id, "search_strings", arguments)
 
 
 @mcp.tool(annotations=READ)
@@ -489,15 +506,13 @@ async def apply_data_type(
     address: str,
     data_type_path: Annotated[str, Field(min_length=2, max_length=1024)],
     ctx: Context,
+    length: Annotated[int | None, Field(ge=1, le=1048576)] = None,
 ) -> dict:
-    """Apply a fixed-size existing datatype at an initialized address. Conflicting listing units must be cleared first."""
-    return await call(
-        ctx,
-        "operation",
-        session_id,
-        "apply_data_type",
-        {"address": address, "data_type_path": data_type_path},
-    )
+    """Apply an existing or built-in datatype at an initialized address; conflicting listing units must be cleared first, and a refused call does not change the revision. Bridge 0.5.0+ also accepts arrays as a [N] suffix (/char[16], /MCP/Entry[4][2]) and variable-length types such as /string (program charset) or /string-utf8, sized from the terminator in memory or by an explicit length."""
+    arguments = {"address": address, "data_type_path": data_type_path}
+    if length is not None:
+        arguments["length"] = length
+    return await call(ctx, "operation", session_id, "apply_data_type", arguments)
 
 
 @mcp.tool(annotations=READ)
