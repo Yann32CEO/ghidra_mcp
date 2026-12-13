@@ -28,7 +28,7 @@ You need Linux, Ghidra 12.2, JDK 25 or newer and Python 3.12 or newer. Install r
 
    ```bash
    python3 -m venv .venv
-   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.7.0-py3-none-any.whl
+   .venv/bin/python -m pip install /path/to/ghidra_local_mcp-0.8.0-py3-none-any.whl
    ```
 
 3. In the Ghidra project window, choose **File → Install Extensions**, click the green plus button and select the downloaded extension ZIP. Restart Ghidra.
