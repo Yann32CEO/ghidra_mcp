@@ -224,6 +224,10 @@ async def main():
             await error(
                 "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address=type_address, name=" "
             )
+            await error(
+                "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address=type_address,
+                name="bad name",
+            )
             assert (await call("get_program_info", session_id=sid))["revision"] == revision
             await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
             grid = await call(
@@ -231,6 +235,12 @@ async def main():
                 data_type_path="/MCP/MCPHeader[1]",
             )
             assert grid["length"] == 8 and grid["type"]["name"] == "MCPHeader[1]", grid
+            await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
+            # Built-ins are sized by the program (x86-64), not Ghidra's defaults (wchar_t = 2).
+            wide = await call(
+                "apply_data_type", session_id=sid, address=type_address, data_type_path="/wchar_t[2]"
+            )
+            assert wide["length"] == 8, wide
             await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
             await call(
                 "apply_data_type", session_id=sid, address=type_address,

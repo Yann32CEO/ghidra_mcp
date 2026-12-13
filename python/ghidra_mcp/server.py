@@ -508,7 +508,7 @@ async def apply_data_type(
     ctx: Context,
     length: Annotated[int | None, Field(ge=1, le=1048576)] = None,
 ) -> dict:
-    """Apply an existing or built-in datatype at an initialized address; conflicting listing units must be cleared first, and a refused call does not change the revision. Bridge 0.5.0+ also accepts arrays as a [N] suffix (/char[16], /MCP/Entry[4][2]) and variable-length types such as /string (program charset) or /string-utf8, sized from the terminator in memory or by an explicit length."""
+    """Apply an existing or built-in datatype at an initialized address; conflicting listing units must be cleared first, and a call refused by its checks does not change the revision. Bridge 0.5.0+ also accepts arrays as a [N] suffix (/char[16], /MCP/Entry[4][2]) and variable-length types such as /string (program charset) or /string-utf8, sized from the terminator in memory or by an explicit length."""
     arguments = {"address": address, "data_type_path": data_type_path}
     if length is not None:
         arguments["length"] = length

@@ -233,9 +233,12 @@ public class AnalysisTools {
             Iterator<Function> overlaps = p.getFunctionManager().getFunctionsOverlapping(body);
             while (overlaps.hasNext()) if (overlaps.next() != f)
                 throw new BridgeException("FUNCTION_OVERLAP", "Requested body overlaps another function");
+            String name = str(args, "name", null);
+            if (name != null && !name.isEmpty()) Engine.validName(name);
+            else name = null;
             JsonArray previous = f == null ? new JsonArray() : ranges(f.getBody(), 128);
             tx.begin();
-            if (f == null) f = p.getFunctionManager().createFunction(str(args, "name", null), entry, body, SourceType.USER_DEFINED);
+            if (f == null) f = p.getFunctionManager().createFunction(name, entry, body, SourceType.USER_DEFINED);
             else f.setBody(body);
             return obj("function", Engine.functionInfo(f), "previous_body", previous,
                 "warning", "Body membership does not prove reachability; trap/branch semantics may still terminate decompilation");
@@ -257,11 +260,22 @@ public class AnalysisTools {
         }
         if (conflict != null)
             throw new BridgeException("DEFINED_DATA_CONFLICT", "Clear conflicting data explicitly before disassembly");
+        PseudoDisassembler preview = new PseudoDisassembler(p);
+        // Dry run: refuse undecodable or misaligned ranges before any transaction opens.
+        for (Address probe = start; probe != null && probe.compareTo(end) <= 0; ) {
+            monitor.checkCancelled();
+            Instruction existing = p.getListing().getInstructionAt(probe);
+            Instruction decoded = existing != null ? existing : preview.disassemble(probe);
+            if (decoded == null) throw new BridgeException("DECODE_FAILED", "Cannot decode " + address(probe));
+            Address last = probe.addNoWrap(decoded.getLength() - 1);
+            if (last.compareTo(end) > 0) throw new BridgeException("MISALIGNED_RANGE", "Range ends inside decoded instruction");
+            try { probe = last.next(); }
+            catch (RuntimeException e) { probe = null; }
+        }
         tx.begin();
         Address cursor = start; JsonArray messages = new JsonArray();
         Disassembler disassembler = Disassembler.getDisassembler(p, monitor,
             message -> { if (messages.size() < 20) messages.add(message); });
-        PseudoDisassembler preview = new PseudoDisassembler(p);
         while (cursor != null && cursor.compareTo(end) <= 0) {
             monitor.checkCancelled();
             Instruction current = p.getListing().getInstructionAt(cursor);

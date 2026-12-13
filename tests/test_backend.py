@@ -864,6 +864,7 @@ def _foreign_worker(manager, process, mode="headless", shutdown_error=None, kill
 
     client = AsyncMock()
     client.health.return_value = {"instance_id": "foreign", "mode": mode, "pid": process.pid}
+    client.descriptor = {"instance_id": "foreign", "mode": mode, "pid": process.pid}
 
     async def call(operation, *args, **kwargs):
         assert operation == "shutdown"
@@ -1024,3 +1025,34 @@ async def test_old_bridge_refuses_new_arguments_before_sending(tmp_path):
             await client.call("search_strings", "prog", {"query": "", "raw": True})
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("alive", [False, True])
+async def test_stop_worker_with_unreachable_bridge_decides_by_descriptor_pid(tmp_path, alive):
+    import httpx
+
+    manager = Manager(Config(runtime=tmp_path / "runtime", workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    try:
+        client = _foreign_worker(manager, process)
+        client.health.side_effect = httpx.ConnectError("refused")
+        manager.analysis_jobs["analysis"] = ("foreign", "program")
+        if not alive:
+            process.kill()
+            await process.wait()
+        if alive:
+            with pytest.raises(BridgeError, match="WORKER_UNREACHABLE"):
+                await manager.close_session("session", stop_worker=True)
+            assert "session" in manager.sessions and process.returncode is None
+        else:
+            # A dead worker behind a stale descriptor no longer leaves the session stuck.
+            result = await manager.close_session("session", stop_worker=True)
+            assert result["worker_stopped"] is True
+            assert not manager.sessions and not manager.analysis_jobs
+            assert "foreign" not in manager.clients
+        client.call.assert_not_called()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        await manager.close()

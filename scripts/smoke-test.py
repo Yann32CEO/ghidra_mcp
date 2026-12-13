@@ -161,9 +161,13 @@ async def main():
                 comment_type="PLATE",
             )
             assert comment["old_comment"] == "Integration test annotation"
+            revision = (await call("get_program_info", session_id=sid))["revision"]
+            # Checked against Ghidra's name rules before the transaction (was GHIDRA_ERROR).
             await error(
-                "rename_function", "GHIDRA_ERROR", session_id=sid, address=address, name="bad name"
+                "rename_function", "INVALID_ARGUMENT", session_id=sid, address=address,
+                name="bad name",
             )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
             assert (await call("get_function", session_id=sid, address=address))["name"].endswith(
                 "password_matches"
             )

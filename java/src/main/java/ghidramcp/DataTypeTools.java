@@ -45,13 +45,15 @@ public class DataTypeTools {
         java.util.regex.Matcher array = ARRAY_SUFFIX.matcher(path);
         if (array.matches()) {
             DataType type = resolve(p, array.group(1));
-            if (type.getLength() <= 0)
+            if (type.getLength() <= 0 || type.getAlignedLength() <= 0)
                 throw new BridgeException("INVALID_DATA_TYPE", "Array elements need a fixed size");
             String[] counts = array.group(2).substring(1, array.group(2).length() - 1).split("\\]\\[");
             // C order: char[2][3] is two arrays of three chars, so wrap from the innermost count.
             for (int i = counts.length - 1; i >= 0; i--) {
-                long count = counts[i].length() > 9 ? Long.MAX_VALUE : Long.parseLong(counts[i]);
-                long total = count > 1048576 ? Long.MAX_VALUE : count * type.getLength();
+                String digits = counts[i].replaceFirst("^0+(?=.)", "");
+                long count = digits.length() > 9 ? Long.MAX_VALUE : Long.parseLong(digits);
+                // ArrayDataType strides by the aligned length (long double: 10 bytes, stride 16).
+                long total = count > 1048576 ? Long.MAX_VALUE : count * type.getAlignedLength();
                 if (count < 1 || total > 1048576)
                     throw new BridgeException("INVALID_DATA_TYPE", "Array counts must be positive and the array at most 1 MiB");
                 type = new ArrayDataType(type, (int) count, type.getLength(), p.getDataTypeManager());
@@ -63,8 +65,12 @@ public class DataTypeTools {
         String name = path.substring(split + 1);
         DataType type = p.getDataTypeManager().getDataType(new CategoryPath(category), name);
         // Built-ins (/qword, /string-utf8, ...) enter the program's manager only once used.
-        if (type == null)
-            type = BuiltInDataTypeManager.getDataTypeManager().getDataType(new CategoryPath(category), name);
+        // Clone them into it: a built-in sizes itself by the built-in manager's default data
+        // organization (long = 4, pointer = 4), not the program's (x86-64: long = 8).
+        if (type == null) {
+            DataType builtIn = BuiltInDataTypeManager.getDataTypeManager().getDataType(new CategoryPath(category), name);
+            if (builtIn != null) type = builtIn.clone(p.getDataTypeManager());
+        }
         if (type == null) throw new BridgeException("DATA_TYPE_NOT_FOUND", "No datatype at " + path);
         return type;
     }

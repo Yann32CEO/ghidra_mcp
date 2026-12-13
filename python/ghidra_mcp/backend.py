@@ -545,26 +545,42 @@ class Manager:
     async def _stop_foreign_worker(self, instance_id: str) -> None:
         """Shut down a headless bridge this server did not start, and wait for its JVM."""
         client = await self.client(instance_id)
-        health = await client.health()
-        if health.get("mode") != "headless":
-            raise BridgeError("UNSUPPORTED_CAPABILITY", "Only headless workers can be stopped; the GUI is user-owned")
-        pid = health.get("pid")
         try:
-            await client.call("shutdown", arguments={"save": False})
-        except BridgeError as exc:
-            # The bridge may drop the connection before replying; BUSY and others stand.
-            if exc.code not in ("CONNECTION_LOST", "INSTANCE_NOT_FOUND"):
-                raise
-        deadline = asyncio.get_running_loop().time() + FOREIGN_STOP_SECONDS
-        while process_alive(pid) and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.2)
-        if process_alive(pid):
-            raise BridgeError(
-                "WORKER_STOP_FAILED", f"Headless worker pid {pid} did not exit after shutdown"
-            )
+            # Short bound, as in discover(): worker_lock is held and the default is 50 s.
+            health = await asyncio.wait_for(client.health(), 2)
+        except (httpx.HTTPError, OSError, TimeoutError):
+            health = None  # Unreachable: decide from the descriptor the bridge wrote.
+        info = health or client.descriptor
+        if info.get("mode") != "headless":
+            raise BridgeError("UNSUPPORTED_CAPABILITY", "Only headless workers can be stopped; the GUI is user-owned")
+        pid = info.get("pid")
+        if health is None:
+            if process_alive(pid):
+                raise BridgeError(
+                    "WORKER_UNREACHABLE",
+                    f"Headless worker pid {pid} is running but its bridge does not answer",
+                )
+            # Already gone (a stale descriptor): only the bookkeeping is left.
+        else:
+            try:
+                await client.call("shutdown", arguments={"save": False})
+            except BridgeError as exc:
+                # The bridge may drop the connection before replying; BUSY and others stand.
+                if exc.code not in ("CONNECTION_LOST", "INSTANCE_NOT_FOUND"):
+                    raise
+            deadline = asyncio.get_running_loop().time() + FOREIGN_STOP_SECONDS
+            while process_alive(pid) and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.2)
+            if process_alive(pid):
+                raise BridgeError(
+                    "WORKER_STOP_FAILED", f"Headless worker pid {pid} did not exit after shutdown"
+                )
         for sid, attached in list(self.sessions.items()):
             if attached.instance_id == instance_id:
                 del self.sessions[sid]
+        for jid, (iid, _) in list(self.analysis_jobs.items()):
+            if iid == instance_id:
+                del self.analysis_jobs[jid]
         stale = self.clients.pop(instance_id, None)
         if stale:
             await stale.close()

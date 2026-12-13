@@ -159,14 +159,14 @@ public class Engine {
             case "list_external_symbols": out = externalSymbols(p, args, monitor); break;
             case "get_call_graph": out = callGraph(p, args, monitor); break;
             case "rename_function": {
-                Function f = function(p, args); String old = f.getName(), name = required(args, "name");
+                Function f = function(p, args); String old = f.getName(), name = validName(required(args, "name"));
                 mutate(p, () -> f.setName(name, SourceType.USER_DEFINED));
                 out = obj("old_name", old, "function", functionInfo(f)); break;
             }
             case "rename_symbol": {
                 Address a = parse(p, required(args, "address"));
                 Symbol symbol = p.getSymbolTable().getPrimarySymbol(a);
-                String old = symbol == null ? null : symbol.getName(), name = required(args, "name");
+                String old = symbol == null ? null : symbol.getName(), name = validName(required(args, "name"));
                 mutate(p, () -> {
                     if (symbol == null) p.getSymbolTable().createLabel(a, name, SourceType.USER_DEFINED);
                     else symbol.setName(name, SourceType.USER_DEFINED);
@@ -197,6 +197,14 @@ public class Engine {
         out.addProperty("program_id", id(p));
         out.addProperty("revision", p.getModificationNumber());
         return out;
+    }
+    /** Ghidra's own symbol-name rules, checked before any transaction opens. */
+    static String validName(String name) {
+        try { SymbolUtilities.validateName(name); }
+        catch (ghidra.util.exception.InvalidInputException e) {
+            throw new BridgeException("INVALID_ARGUMENT", "Invalid symbol name: " + e.getMessage());
+        }
+        return name;
     }
     private String required(JsonObject a, String key) {
         String value = str(a, key, "");
@@ -262,13 +270,13 @@ public class Engine {
         for (MemoryBlock block : memory.getBlocks()) {
             if (!block.isInitialized() || (!includeNonLoaded && !block.isLoaded())) continue;
             Address runStart = null; StringBuilder run = new StringBuilder(); int runBytes = 0, codePoints = 0;
-            byte[] pending = new byte[4]; int need = 0, have = 0; Address pendingStart = null;
+            byte[] pending = new byte[4]; int need = 0, have = 0; long pendingStart = 0;
             long size = block.getSize();
             for (long base = 0; base < size && !more; base += chunk.length) {
                 monitor.checkCancelled();
                 int n = memory.getBytes(block.getStart().add(base), chunk, 0, (int) Math.min(chunk.length, size - base));
                 for (int i = 0; i < n && !more; i++) {
-                    int b = chunk[i] & 0xff; Address at = block.getStart().add(base + i);
+                    int b = chunk[i] & 0xff; long at = base + i;  // block offset; an Address only per run
                     int cp = -1, width = 0;
                     if (need > 0) {
                         if ((b & 0xc0) == 0x80) {
@@ -289,8 +297,9 @@ public class Engine {
                         if (expect == 1) { cp = b; width = 1; }
                     }
                     if (printable(cp)) {
-                        if (runStart == null) runStart = at;
-                        run.appendCodePoint(cp); runBytes += width; codePoints++;
+                        if (runStart == null) runStart = block.getStart().add(at);
+                        if (run.length() <= 4096) run.appendCodePoint(cp);
+                        runBytes += width; codePoints++;
                         continue;
                     }
                     more = emitRaw(rows, runStart, run, runBytes, codePoints, minLength, query, offset, limit, matched);
@@ -319,11 +328,12 @@ public class Engine {
             int minLength, String query, int offset, int limit, int[] matched) {
         if (start == null || codePoints < minLength) return false;
         String value = run.toString();
+        // Only the first 4097 characters are buffered, so a query matches within that prefix.
         if (!value.toLowerCase(Locale.ROOT).contains(query)) return false;
         if (matched[0]++ < offset) return false;
         if (rows.size() >= limit) return true;
         rows.add(obj("address", address(start), "value", value.substring(0, Math.min(value.length(), 4096)),
-            "truncated", value.length() > 4096, "length", bytes));
+            "truncated", codePoints > 4096, "length", bytes));
         return false;
     }
     private JsonObject ref(Program p, Reference r) {
