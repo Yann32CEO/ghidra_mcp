@@ -40,6 +40,24 @@ OPERATION_CAPABILITIES = {
     "list_external_symbols": "external_symbols",
     "get_call_graph": "call_graph",
 }
+# Arguments added to existing operations by bridge 0.5.0. Older bridges ignore unknown
+# arguments silently, so a request that sets one is refused rather than half-honoured.
+ARGUMENT_CAPABILITIES = {
+    "list_functions": ("listing_filters", ("exclude_thunks", "compact")),
+    "search_strings": ("listing_filters", ("include_non_loaded", "raw")),
+    "apply_data_type": ("listing_filters", ("length",)),
+}
+
+
+def required_capabilities(operation: str, arguments: dict | None) -> list[str]:
+    needed = [OPERATION_CAPABILITIES[operation]] if operation in OPERATION_CAPABILITIES else []
+    capability, keys = ARGUMENT_CAPABILITIES.get(operation, (None, ()))
+    arguments = arguments or {}
+    if any(arguments.get(key) for key in keys) or (
+        operation == "apply_data_type" and "[" in str(arguments.get("data_type_path", ""))
+    ):
+        needed.append(capability)
+    return needed
 
 
 SCRIPTS = Path(__file__).resolve().parent / "ghidra_scripts"
@@ -205,8 +223,9 @@ class BridgeClient:
                 "BRIDGE_UPGRADE_REQUIRED",
                 "Restart Ghidra or reopen the headless worker to load bridge 0.2 with analysis-repair tools",
             )
-        capability = OPERATION_CAPABILITIES.get(operation)
-        if capability and capability not in self.descriptor.get("capabilities", []):
+        for capability in required_capabilities(operation, arguments):
+            if capability in self.descriptor.get("capabilities", []):
+                continue
             raise BridgeError(
                 "BRIDGE_UPGRADE_REQUIRED",
                 f"Install the updated extension and restart Ghidra or reopen the worker for {capability} support",
@@ -237,6 +256,22 @@ class BridgeClient:
 
     async def close(self):
         await self.http.aclose()
+
+
+# How long close_session(stop_worker=True) waits for a foreign worker's JVM to exit.
+FOREIGN_STOP_SECONDS = 15
+
+
+def process_alive(pid) -> bool:
+    """True while pid runs; a zombie (exited, not yet reaped by its parent) counts as gone."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    # The state field follows the parenthesised command name, which may contain spaces.
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
 
 
 @dataclass
@@ -289,6 +324,7 @@ class Manager:
 
     async def discover(self) -> dict:
         instances = []
+        owned = {w.instance_id for w in self.workers.values() if w.instance_id}
         for descriptor in self.descriptors():
             iid = descriptor["instance_id"]
             client = self.clients.get(iid)
@@ -296,7 +332,9 @@ class Manager:
                 if client is None:
                     client = BridgeClient(descriptor)
                     self.clients[iid] = client
-                instances.append(await asyncio.wait_for(client.health(), 2))
+                health = await asyncio.wait_for(client.health(), 2)
+                # Workers left by an earlier server stay discoverable but are not ours.
+                instances.append({**health, "owned_by_this_server": iid in owned})
             except (BridgeError, httpx.HTTPError, TimeoutError, KeyError, ValueError):
                 stale = self.clients.pop(iid, None)
                 if stale:
@@ -457,11 +495,15 @@ class Manager:
             ):
                 await self._forget_worker(worker)
 
-    async def close_session(self, session_id: str, save: bool = False) -> dict:
+    async def close_session(
+        self, session_id: str, save: bool = False, stop_worker: bool = False
+    ) -> dict:
         async with self.worker_lock:
-            return await self._close_session(session_id, save)
+            return await self._close_session(session_id, save, stop_worker)
 
-    async def _close_session(self, session_id: str, save: bool = False) -> dict:
+    async def _close_session(
+        self, session_id: str, save: bool = False, stop_worker: bool = False
+    ) -> dict:
         session = self.sessions.get(session_id)
         if session is None:
             raise BridgeError("SESSION_NOT_FOUND", session_id)
@@ -493,8 +535,75 @@ class Manager:
             except TimeoutError:
                 await self.stop_process(owned)
             await self._forget_worker(owned)
+        elif stop_worker and not owned and not others:
+            # Explicit opt-in: a headless worker started by an earlier or another server.
+            await self._stop_foreign_worker(session.instance_id)
+            return {"closed": True, "saved": save, "worker_stopped": True}
         self.sessions.pop(session_id, None)
         return {"closed": True, "saved": save, "worker_stopped": bool(owned and not others)}
+
+    async def _stop_foreign_worker(self, instance_id: str) -> None:
+        """Shut down a headless bridge this server did not start, and wait for its JVM."""
+        # Not self.client(): discover() drops a bridge that does not answer, and a dead
+        # worker's leftover descriptor is exactly what must be inspected here.
+        client = self.clients.get(instance_id)
+        if client is None:
+            descriptor = next(
+                (d for d in self.descriptors() if d["instance_id"] == instance_id), None
+            )
+            # A bridge removes its descriptor when it exits; with none left the worker is gone.
+            client = BridgeClient(descriptor) if descriptor else None
+            if client:
+                self.clients[instance_id] = client
+        health = None
+        if client:
+            try:
+                # Short bound, as in discover(): worker_lock is held and the default is 50 s.
+                health = await asyncio.wait_for(client.health(), 2)
+            except (httpx.HTTPError, OSError, TimeoutError, ValueError, AttributeError):
+                pass  # Unreachable or not this bridge: decide from its descriptor.
+            except BridgeError as exc:
+                if exc.code != "INSTANCE_MISMATCH":
+                    raise
+        info = health or (client.descriptor if client else {"mode": "headless"})
+        if info.get("mode") != "headless":
+            raise BridgeError("UNSUPPORTED_CAPABILITY", "Only headless workers can be stopped; the GUI is user-owned")
+        pid = info.get("pid")
+        if health is None:
+            if client and not isinstance(pid, int):
+                raise BridgeError(
+                    "WORKER_UNREACHABLE",
+                    "The bridge does not answer and its descriptor has no pid to check",
+                )
+            if client and process_alive(pid):
+                raise BridgeError(
+                    "WORKER_UNREACHABLE",
+                    f"Headless worker pid {pid} is running but its bridge does not answer",
+                )
+            # Already gone (no or a stale descriptor): only the bookkeeping is left.
+        else:
+            try:
+                await client.call("shutdown", arguments={"save": False})
+            except BridgeError as exc:
+                # The bridge may drop the connection before replying; BUSY and others stand.
+                if exc.code not in ("CONNECTION_LOST", "INSTANCE_NOT_FOUND"):
+                    raise
+            deadline = asyncio.get_running_loop().time() + FOREIGN_STOP_SECONDS
+            while process_alive(pid) and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.2)
+            if process_alive(pid):
+                raise BridgeError(
+                    "WORKER_STOP_FAILED", f"Headless worker pid {pid} did not exit after shutdown"
+                )
+        for sid, attached in list(self.sessions.items()):
+            if attached.instance_id == instance_id:
+                del self.sessions[sid]
+        for jid, (iid, _) in list(self.analysis_jobs.items()):
+            if iid == instance_id:
+                del self.analysis_jobs[jid]
+        stale = self.clients.pop(instance_id, None)
+        if stale:
+            await stale.close()
 
     async def import_binary(
         self,

@@ -62,13 +62,12 @@ public class AnalysisTools {
     }
     public JsonObject execute(String op, Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         if (READ.contains(op)) return inspect(op, p, args, monitor);
-        int tx = p.startTransaction("Ghidra MCP " + op); boolean commit = false;
-        try {
+        try (LazyTransaction tx = new LazyTransaction(p, "Ghidra MCP " + op)) {
             monitor.checkCancelled();
-            JsonObject result = edit(op, p, args, monitor);
-            monitor.checkCancelled(); commit = true;
+            JsonObject result = edit(op, p, args, monitor, tx);
+            monitor.checkCancelled(); tx.commit();
             return result;
-        } finally { p.endTransaction(tx, commit); }
+        }
     }
     private JsonObject inspect(String op, Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         if (op.equals("get_memory_map")) {
@@ -189,8 +188,8 @@ public class AnalysisTools {
             (last != null && !last.getMaxAddress().equals(range.getMaxAddress())))
             throw new BridgeException("MISALIGNED_RANGE", "Range cuts an existing instruction/data unit; select whole units");
     }
-    private JsonObject edit(String op, Program p, JsonObject args, TaskMonitor monitor) throws Exception {
-        if (op.equals("patch_memory")) return patchMemory(p, args, monitor);
+    private JsonObject edit(String op, Program p, JsonObject args, TaskMonitor monitor, LazyTransaction tx) throws Exception {
+        if (op.equals("patch_memory")) return patchMemory(p, args, monitor, tx);
         if (op.equals("set_instruction_flow")) {
             Address a = engine.parse(p, str(args, "address", ""));
             Instruction i = p.getListing().getInstructionAt(a);
@@ -200,11 +199,15 @@ public class AnalysisTools {
             if (reset && args.has("fallthrough")) throw new BridgeException("INVALID_ARGUMENT", "Cannot set and clear fallthrough together");
             if (!args.has("flow_override") && !args.has("fallthrough") && !reset)
                 throw new BridgeException("INVALID_ARGUMENT", "Provide a flow override, fallthrough, or clear_fallthrough");
+            FlowOverride override = null;
             if (args.has("flow_override")) {
-                try { i.setFlowOverride(FlowOverride.valueOf(args.get("flow_override").getAsString())); }
+                try { override = FlowOverride.valueOf(args.get("flow_override").getAsString()); }
                 catch (IllegalArgumentException e) { throw new BridgeException("INVALID_ARGUMENT", "Invalid flow override"); }
             }
-            if (args.has("fallthrough")) i.setFallThrough(engine.parse(p, args.get("fallthrough").getAsString()));
+            Address fallthrough = args.has("fallthrough") ? engine.parse(p, args.get("fallthrough").getAsString()) : null;
+            tx.begin();
+            if (override != null) i.setFlowOverride(override);
+            if (fallthrough != null) i.setFallThrough(fallthrough);
             if (reset) i.clearFallThroughOverride();
             return obj("before", before, "after", instruction(i), "bytes_patched", false);
         }
@@ -230,8 +233,13 @@ public class AnalysisTools {
             Iterator<Function> overlaps = p.getFunctionManager().getFunctionsOverlapping(body);
             while (overlaps.hasNext()) if (overlaps.next() != f)
                 throw new BridgeException("FUNCTION_OVERLAP", "Requested body overlaps another function");
+            // A blank name keeps Ghidra's default (FUN_...) name, as before.
+            String name = op.equals("create_function") ? str(args, "name", "") : "";
+            if (name.isBlank()) name = null;
+            else Engine.validName(name);
             JsonArray previous = f == null ? new JsonArray() : ranges(f.getBody(), 128);
-            if (f == null) f = p.getFunctionManager().createFunction(str(args, "name", null), entry, body, SourceType.USER_DEFINED);
+            tx.begin();
+            if (f == null) f = p.getFunctionManager().createFunction(name, entry, body, SourceType.USER_DEFINED);
             else f.setBody(body);
             return obj("function", Engine.functionInfo(f), "previous_body", previous,
                 "warning", "Body membership does not prove reachability; trap/branch semantics may still terminate decompilation");
@@ -239,16 +247,39 @@ public class AnalysisTools {
         AddressRange range = range(p, args); aligned(p, range);
         Address start = range.getMinAddress(), end = range.getMaxAddress();
         if (op.equals("clear_listing")) {
+            tx.begin();
             p.getListing().clearCodeUnits(start, end, false, monitor);
             return obj("cleared", ranges(new AddressSet(start, end), 1), "bytes_patched", false,
                 "functions_preserved", true, "warning", "Removed code/data definitions and their references; memory bytes are unchanged");
         }
         if (!op.equals("disassemble_range")) throw new BridgeException("UNKNOWN_OPERATION", op);
         if (range.getLength() > 65536) throw new BridgeException("INVALID_RANGE", "Disassembly is limited to 65536 bytes");
+        Data conflict = p.getListing().getDefinedDataContaining(start);
+        if (conflict == null) {
+            DataIterator inRange = p.getListing().getDefinedData(new AddressSet(start, end), true);
+            if (inRange.hasNext()) conflict = inRange.next();
+        }
+        if (conflict != null)
+            throw new BridgeException("DEFINED_DATA_CONFLICT", "Clear conflicting data explicitly before disassembly");
+        PseudoDisassembler preview = new PseudoDisassembler(p);
+        // Dry run: refuse undecodable or misaligned ranges before any transaction opens.
+        for (Address probe = start; probe != null && probe.compareTo(end) <= 0; ) {
+            monitor.checkCancelled();
+            Instruction existing = p.getListing().getInstructionAt(probe);
+            Instruction decoded = existing != null ? existing : preview.disassemble(probe);
+            if (decoded == null) throw new BridgeException("DECODE_FAILED", "Cannot decode " + address(probe));
+            Address last = probe.addNoWrap(decoded.getLength() - 1);
+            if (last.compareTo(end) > 0) throw new BridgeException("MISALIGNED_RANGE", "Range ends inside decoded instruction");
+            // A new instruction must not overlap an existing one further on in the range.
+            if (existing == null && !p.getListing().isUndefined(probe, last))
+                throw new BridgeException("CODE_CONFLICT", "Instruction decoded at " + address(probe) + " overlaps an existing code unit; clear it first");
+            try { probe = last.next(); }
+            catch (RuntimeException e) { probe = null; }
+        }
+        tx.begin();
         Address cursor = start; JsonArray messages = new JsonArray();
         Disassembler disassembler = Disassembler.getDisassembler(p, monitor,
             message -> { if (messages.size() < 20) messages.add(message); });
-        PseudoDisassembler preview = new PseudoDisassembler(p);
         while (cursor != null && cursor.compareTo(end) <= 0) {
             monitor.checkCancelled();
             Instruction current = p.getListing().getInstructionAt(cursor);
@@ -271,7 +302,7 @@ public class AnalysisTools {
         return obj("defined_range", ranges(new AddressSet(start, end), 1), "messages", messages,
             "mode", "linear", "bytes_patched", false);
     }
-    private JsonObject patchMemory(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
+    private JsonObject patchMemory(Program p, JsonObject args, TaskMonitor monitor, LazyTransaction tx) throws Exception {
         Address start = engine.parse(p, str(args, "address", ""));
         byte[] expected = hex(args, "expected_hex", 4096);
         byte[] replacement = hex(args, "patch_hex", 4096);
@@ -290,6 +321,7 @@ public class AnalysisTools {
             throw new BridgeException("UNREADABLE_MEMORY", "Could not read the full patch range");
         if (!Arrays.equals(before, expected))
             throw new BridgeException("PATCH_CONFLICT", "Expected bytes do not match current memory; read_memory the range and retry with the current bytes");
+        tx.begin();
         p.getListing().clearCodeUnits(start, end, false, monitor);
         p.getMemory().setBytes(start, replacement);
         byte[] after = new byte[replacement.length];

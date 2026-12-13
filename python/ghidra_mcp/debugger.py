@@ -14,11 +14,16 @@ import re
 import shutil
 import signal
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
 from .backend import BridgeError, private_dir
+
+# How long a call on a stopped session waits for another call on the same session.
+BUSY_WAIT_SECONDS = 10
 
 
 def address_value(address: str) -> int:
@@ -187,11 +192,32 @@ class DebuggerManager:
             raise BridgeError("DEBUG_SESSION_NOT_FOUND", debug_session_id)
         return session
 
-    def stopped(self, debug_session_id: str) -> DebugSession:
+    @asynccontextmanager
+    async def stopped(self, debug_session_id: str) -> AsyncIterator[DebugSession]:
+        """Hold the session lock for an operation that needs a stopped inferior.
+
+        Calls on a stopped session queue behind each other (bounded by BUSY_WAIT_SECONDS)
+        instead of failing; a running, exited or closed inferior is still refused at once.
+        """
         session = self.get(debug_session_id)
-        if session.lock.locked() or session.state != "stopped":
+        if session.state != "stopped":
             raise BridgeError("DEBUG_STATE", f"Requires a stopped process; state={session.state}")
-        return session
+        try:
+            await asyncio.wait_for(session.lock.acquire(), BUSY_WAIT_SECONDS)
+        except TimeoutError:
+            raise BridgeError(
+                "DEBUG_BUSY",
+                f"Another call on this debugger session is still in progress; retry (state={session.state})",
+            ) from None
+        try:
+            # The state can change while waiting (continue, exit or close ran first).
+            if session.state != "stopped":
+                raise BridgeError(
+                    "DEBUG_STATE", f"Requires a stopped process; state={session.state}"
+                )
+            yield session
+        finally:
+            session.lock.release()
 
     async def launch(
         self,
@@ -304,8 +330,7 @@ class DebuggerManager:
         value = address_value(address)
         if kind not in ("hardware", "software"):
             raise BridgeError("INVALID_ARGUMENT", "kind must be hardware or software")
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             existing = await session.json("dbj")
             if any(bp["addr"] == value for bp in existing):
                 raise BridgeError("BREAKPOINT_EXISTS", f"0x{value:x}")
@@ -331,8 +356,7 @@ class DebuggerManager:
 
     async def remove_breakpoint(self, debug_session_id: str, address: str) -> dict:
         value = address_value(address)
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             if not any(bp["addr"] == value for bp in await session.json("dbj")):
                 raise BridgeError("BREAKPOINT_NOT_FOUND", f"0x{value:x}")
             await session.exchange(f"db- 0x{value:x}")
@@ -345,8 +369,7 @@ class DebuggerManager:
     ) -> dict:
         if not 1 <= timeout_seconds <= 30 or not 0 <= steps <= 100:
             raise BridgeError("INVALID_ARGUMENT", "Timeout 1..30 seconds; steps 0..100")
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             session.state = "running"
             # exchange has its own larger transport deadline; timeout interrupts the inferior.
             pending = asyncio.create_task(
@@ -380,8 +403,7 @@ class DebuggerManager:
         }
 
     async def registers(self, debug_session_id: str) -> dict:
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             return {
                 "debug_session_id": session.id,
                 "registers": {
@@ -390,8 +412,7 @@ class DebuggerManager:
             }
 
     async def memory_map(self, debug_session_id: str) -> dict:
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             return {
                 "debug_session_id": session.id,
                 "mappings": format_addresses(await session.json("dmj")),
@@ -401,8 +422,7 @@ class DebuggerManager:
         value = address_value(address)
         if not 1 <= length <= 65536:
             raise BridgeError("INVALID_ARGUMENT", "length must be 1..65536")
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             maps = await session.json("dmj")
             mapping = next(
                 (
@@ -451,8 +471,7 @@ class DebuggerManager:
             raise BridgeError("INVALID_ARGUMENT", "expected_hex and patch_hex must have the same length")
         if value + len(expected) > 1 << 64:
             raise BridgeError("INVALID_ADDRESS", "Patch crosses the process address-space boundary")
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             maps = await session.json("dmj")
             mapping = next(
                 (
@@ -506,8 +525,7 @@ class DebuggerManager:
             raise BridgeError("INVALID_ARGUMENT", "register must be a simple register name")
         expected = self._register_value(expected_value_hex, "expected_value_hex")
         replacement = self._register_value(value_hex, "value_hex")
-        session = self.stopped(debug_session_id)
-        async with session.lock:
+        async with self.stopped(debug_session_id) as session:
             registers = await session.json("drj")
             actual_name = next((name for name in registers if name.casefold() == register.casefold()), None)
             if actual_name is None:

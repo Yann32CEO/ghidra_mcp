@@ -21,16 +21,12 @@ public class DataTypeTools {
 
     public JsonObject execute(String op, Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         if (READ.contains(op)) return inspect(op, p, args, monitor);
-        int tx = p.startTransaction("Ghidra MCP " + op);
-        boolean commit = false;
-        try {
+        try (LazyTransaction tx = new LazyTransaction(p, "Ghidra MCP " + op)) {
             monitor.checkCancelled();
-            JsonObject result = edit(op, p, args, monitor);
+            JsonObject result = edit(op, p, args, monitor, tx);
             monitor.checkCancelled();
-            commit = true;
+            tx.commit();
             return result;
-        } finally {
-            p.endTransaction(tx, commit);
         }
     }
 
@@ -39,13 +35,42 @@ public class DataTypeTools {
         return value;
     }
 
+    private static final java.util.regex.Pattern ARRAY_SUFFIX =
+        java.util.regex.Pattern.compile("^(.+?)((?:\\[[0-9]+\\])+)$");
+
+    /** Resolve a full datatype path; a trailing [N] (repeatable) builds a fixed-size array of it. */
     private DataType resolve(Program p, String path) {
         if (path == null || path.length() > 1024 || !path.startsWith("/") || path.endsWith("/"))
             throw new BridgeException("INVALID_ARGUMENT", "data_type_path must be a full path such as /MCP/Header");
+        java.util.regex.Matcher array = ARRAY_SUFFIX.matcher(path);
+        if (array.matches()) {
+            DataType type = resolve(p, array.group(1));
+            if (type.getLength() <= 0 || type.getAlignedLength() <= 0)
+                throw new BridgeException("INVALID_DATA_TYPE", "Array elements need a fixed size");
+            String[] counts = array.group(2).substring(1, array.group(2).length() - 1).split("\\]\\[");
+            // C order: char[2][3] is two arrays of three chars, so wrap from the innermost count.
+            for (int i = counts.length - 1; i >= 0; i--) {
+                String digits = counts[i].replaceFirst("^0+(?=.)", "");
+                long count = digits.length() > 9 ? Long.MAX_VALUE : Long.parseLong(digits);
+                // ArrayDataType strides by the aligned length (long double: 10 bytes, stride 16).
+                long total = count > 1048576 ? Long.MAX_VALUE : count * type.getAlignedLength();
+                if (count < 1 || total > 1048576)
+                    throw new BridgeException("INVALID_DATA_TYPE", "Array counts must be positive and the array at most 1 MiB");
+                type = new ArrayDataType(type, (int) count, type.getLength(), p.getDataTypeManager());
+            }
+            return type;
+        }
         int split = path.lastIndexOf('/');
         String category = split == 0 ? "/" : path.substring(0, split);
         String name = path.substring(split + 1);
         DataType type = p.getDataTypeManager().getDataType(new CategoryPath(category), name);
+        // Built-ins (/qword, /string-utf8, ...) enter the program's manager only once used.
+        // Clone them into it: a built-in sizes itself by the built-in manager's default data
+        // organization (long = 4, pointer = 4), not the program's (x86-64: long = 8).
+        if (type == null) {
+            DataType builtIn = BuiltInDataTypeManager.getDataTypeManager().getDataType(new CategoryPath(category), name);
+            if (builtIn != null) type = builtIn.clone(p.getDataTypeManager());
+        }
         if (type == null) throw new BridgeException("DATA_TYPE_NOT_FOUND", "No datatype at " + path);
         return type;
     }
@@ -106,13 +131,13 @@ public class DataTypeTools {
             "components_truncated", count > components.size());
     }
 
-    private JsonObject edit(String op, Program p, JsonObject args, TaskMonitor monitor) throws Exception {
-        if (op.equals("create_structure")) return createStructure(p, args, monitor);
-        if (op.equals("apply_data_type")) return applyType(p, args);
+    private JsonObject edit(String op, Program p, JsonObject args, TaskMonitor monitor, LazyTransaction tx) throws Exception {
+        if (op.equals("create_structure")) return createStructure(p, args, monitor, tx);
+        if (op.equals("apply_data_type")) return applyType(p, args, tx);
         throw new BridgeException("UNKNOWN_OPERATION", op);
     }
 
-    private JsonObject createStructure(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
+    private JsonObject createStructure(Program p, JsonObject args, TaskMonitor monitor, LazyTransaction tx) throws Exception {
         String name = Engine.str(args, "name", "");
         if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,127}"))
             throw new BridgeException("INVALID_ARGUMENT", "name must be a simple C-style identifier");
@@ -152,15 +177,28 @@ public class DataTypeTools {
             throw new BridgeException("INVALID_LAYOUT", "length cannot be smaller than the final field");
         if (requestedLength > structure.getLength())
             structure.growStructure(requestedLength - structure.getLength());
+        tx.begin();
         DataType added = manager.addDataType(structure, DataTypeConflictHandler.KEEP_HANDLER);
         return obj("data_type", typeInfo(added), "fields", fields.size(),
             "warning", "The structure is added to this program's datatype manager. Use apply_data_type to place it in memory.");
     }
 
-    private JsonObject applyType(Program p, JsonObject args) throws Exception {
+    private JsonObject applyType(Program p, JsonObject args, LazyTransaction tx) throws Exception {
         Address start = engine.parse(p, Engine.str(args, "address", ""));
         DataType type = resolve(p, Engine.str(args, "data_type_path", ""));
+        int requested = Engine.number(args, "length", 0, 1048576);
         int length = type.getLength();
+        if (type instanceof Dynamic dynamic) {
+            // Variable-length types such as /string: an explicit length, else measured in memory.
+            if (!dynamic.canSpecifyLength() && requested != 0)
+                throw new BridgeException("INVALID_ARGUMENT", type.getName() + " computes its own length; omit length");
+            length = dynamic.getLength(new ghidra.program.model.mem.MemoryBufferImpl(p.getMemory(), start),
+                requested == 0 ? -1 : requested);
+            if (length <= 0 || length > 1048576)
+                throw new BridgeException("INVALID_DATA_TYPE", "Cannot size " + type.getName() + " here (no terminator in range?); pass length");
+        } else if (requested != 0 && requested != length) {
+            throw new BridgeException("INVALID_ARGUMENT", "length applies only to variable-length datatypes such as /string");
+        }
         if (length <= 0 || length > 1048576)
             throw new BridgeException("INVALID_DATA_TYPE", "Datatype needs a fixed size from 1 byte to 1 MiB");
         Address end;
@@ -170,8 +208,11 @@ public class DataTypeTools {
         if (block == null || !block.isInitialized() || end.compareTo(block.getEnd()) > 0)
             throw new BridgeException("UNREADABLE_MEMORY", "Datatype range " + address(start) + ".." + address(end) +
                 " does not fit in one initialized block" + (block == null ? "" : " (block ends at " + address(block.getEnd()) + ")"));
+        if (!p.getListing().isUndefined(start, end))
+            throw new BridgeException("DATA_CONFLICT", "Clear existing listing units across the datatype range before applying it");
+        tx.begin();
         try {
-            Data data = p.getListing().createData(start, type);
+            Data data = p.getListing().createData(start, type, length);
             return dataInfo(data, 64);
         } catch (CodeUnitInsertionException e) {
             throw new BridgeException("DATA_CONFLICT", "Clear existing listing units across the datatype range before applying it");

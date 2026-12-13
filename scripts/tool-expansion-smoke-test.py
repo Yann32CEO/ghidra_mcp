@@ -90,7 +90,7 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.4.1", bridge
+            assert bridge["bridge_version"] == "0.5.0", bridge
             assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
@@ -206,6 +206,82 @@ async def main():
             assert any(item["name"] == "MCPHeader" for item in (
                 await call("list_data_types", session_id=sid, query="MCPHeader")
             )["items"])
+
+            # Bridge 0.5.0: refused edits keep the revision; arrays and variable-length types.
+            revision = (await call("get_program_info", session_id=sid))["revision"]
+            await error(
+                "apply_data_type", "DATA_CONFLICT", session_id=sid, address=type_address,
+                data_type_path="/byte[4]",
+            )
+            await error(
+                "patch_memory", "PATCH_CONFLICT", session_id=sid, address=patch_address,
+                expected_hex="00000000", patch_hex="01020304",
+            )
+            await error(
+                "apply_data_type", "INVALID_DATA_TYPE", session_id=sid, address=type_address,
+                data_type_path="/byte[0]",
+            )
+            await error(
+                "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address=type_address, name=" "
+            )
+            await error(
+                "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address=type_address,
+                name="bad name",
+            )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
+            await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
+            grid = await call(
+                "apply_data_type", session_id=sid, address=type_address,
+                data_type_path="/MCP/MCPHeader[1]",
+            )
+            assert grid["length"] == 8 and grid["type"]["name"] == "MCPHeader[1]", grid
+            await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
+            # Built-ins are sized by the program (x86-64), not Ghidra's defaults (wchar_t = 2).
+            wide = await call(
+                "apply_data_type", session_id=sid, address=type_address, data_type_path="/wchar_t[2]"
+            )
+            assert wide["length"] == 8, wide
+            await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
+            await call(
+                "apply_data_type", session_id=sid, address=type_address,
+                data_type_path="/MCP/MCPHeader",
+            )
+
+            utf8 = (await call(
+                "search_strings", session_id=sid, query="café", raw=True
+            ))["items"]
+            assert [item["value"] for item in utf8] == ["MCP UTF-8 café fixture"], utf8
+            utf8_address = utf8[0]["address"]
+            assert utf8[0]["length"] == len("MCP UTF-8 café fixture".encode()), utf8
+            await call(
+                "clear_listing", session_id=sid, start=utf8_address,
+                end=plus(utf8_address, utf8[0]["length"]),
+            )
+            text = await call(
+                "apply_data_type", session_id=sid, address=utf8_address, data_type_path="/string-utf8"
+            )
+            assert text["value"].strip('"') == "MCP UTF-8 café fixture", text
+            # The query matches past the 4096 characters returned in value.
+            tail = (await call(
+                "search_strings", session_id=sid, query="mcp_tail_marker", raw=True
+            ))["items"]
+            assert len(tail) == 1 and tail[0]["truncated"], tail
+            assert len(tail[0]["value"]) == 4096 and tail[0]["length"] == 5120 + 15, tail
+            loaded = await call("search_strings", session_id=sid, limit=1000)
+            everything = await call(
+                "search_strings", session_id=sid, limit=1000, include_non_loaded=True
+            )
+            assert not any(item["value"].startswith("GCC:") for item in loaded["items"]), loaded
+            assert any(item["value"].startswith("GCC:") for item in everything["items"]), everything
+
+            listed = (await call("list_functions", session_id=sid, limit=1000))["items"]
+            compact = (await call(
+                "list_functions", session_id=sid, limit=1000, exclude_thunks=True, compact=True
+            ))["items"]
+            assert any("strcmp" in item["name"] for item in listed), listed
+            assert compact and not any(item["thunk"] for item in compact), compact
+            assert set(compact[0]) == {"address", "name", "size", "thunk"}, compact
+            assert len(compact) < len(listed)
 
             jump = (await call("list_functions", session_id=sid, query="unresolved_jump"))["items"][0]
             jump_cfg = await call("get_function_cfg", session_id=sid, address=jump["address"])

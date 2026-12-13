@@ -8,6 +8,8 @@ import ghidra.program.model.address.*;
 import ghidra.program.model.block.*;
 import ghidra.program.model.data.StringDataInstance;
 import ghidra.program.model.listing.*;
+import ghidra.program.model.mem.Memory;
+import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.*;
 import ghidra.program.util.DefinedDataIterator;
 import ghidra.util.task.TaskMonitor;
@@ -106,13 +108,17 @@ public class Engine {
             case "list_functions": {
                 int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
                 String query = str(args, "query", "").toLowerCase(Locale.ROOT);
+                boolean excludeThunks = bool(args, "exclude_thunks"), compact = bool(args, "compact");
                 JsonArray rows = new JsonArray(); int matched = 0; boolean more = false;
                 for (Function f : p.getFunctionManager().getFunctions(true)) {
                     monitor.checkCancelled();
+                    // PLT stubs and ELF EXTERNAL-block entries are both thunks named <EXTERNAL>::x.
+                    if (excludeThunks && f.isThunk()) continue;
                     if (!f.getName(true).toLowerCase(Locale.ROOT).contains(query)) continue;
                     if (matched++ < offset) continue;
                     if (rows.size() >= limit) { more = true; break; }
-                    rows.add(functionInfo(f));
+                    rows.add(compact ? obj("address", address(f.getEntryPoint()), "name", f.getName(true),
+                        "size", f.getBody().getNumAddresses(), "thunk", f.isThunk()) : functionInfo(f));
                 }
                 out = page(rows, offset, more); break;
             }
@@ -153,19 +159,19 @@ public class Engine {
             case "list_external_symbols": out = externalSymbols(p, args, monitor); break;
             case "get_call_graph": out = callGraph(p, args, monitor); break;
             case "rename_function": {
-                Function f = function(p, args); String old = f.getName();
-                mutate(p, () -> f.setName(required(args, "name"), SourceType.USER_DEFINED));
+                Function f = function(p, args); String old = f.getName(), name = validName(required(args, "name"));
+                mutate(p, () -> f.setName(name, SourceType.USER_DEFINED));
                 out = obj("old_name", old, "function", functionInfo(f)); break;
             }
             case "rename_symbol": {
                 Address a = parse(p, required(args, "address"));
                 Symbol symbol = p.getSymbolTable().getPrimarySymbol(a);
-                String old = symbol == null ? null : symbol.getName();
+                String old = symbol == null ? null : symbol.getName(), name = validName(required(args, "name"));
                 mutate(p, () -> {
-                    if (symbol == null) p.getSymbolTable().createLabel(a, required(args, "name"), SourceType.USER_DEFINED);
-                    else symbol.setName(required(args, "name"), SourceType.USER_DEFINED);
+                    if (symbol == null) p.getSymbolTable().createLabel(a, name, SourceType.USER_DEFINED);
+                    else symbol.setName(name, SourceType.USER_DEFINED);
                 });
-                out = obj("address", address(a), "old_name", old, "name", required(args, "name")); break;
+                out = obj("address", address(a), "old_name", old, "name", name); break;
             }
             case "set_comment": {
                 Address a = parse(p, required(args, "address"));
@@ -192,6 +198,14 @@ public class Engine {
         out.addProperty("revision", p.getModificationNumber());
         return out;
     }
+    /** Ghidra's own symbol-name rules, checked before any transaction opens. */
+    static String validName(String name) {
+        try { SymbolUtilities.validateName(name); }
+        catch (ghidra.util.exception.InvalidInputException e) {
+            throw new BridgeException("INVALID_ARGUMENT", "Invalid symbol name: " + e.getMessage());
+        }
+        return name;
+    }
     private String required(JsonObject a, String key) {
         String value = str(a, key, "");
         if (value.isBlank()) throw new BridgeException("INVALID_ARGUMENT", key + " is required");
@@ -215,17 +229,20 @@ public class Engine {
             String code = result.getDecompiledFunction().getC();
             return obj("function", functionInfo(f), "code", code.substring(0, Math.min(code.length(), maxChars)),
                 "truncated", code.length() > maxChars, "total_chars", code.length(),
-                "decompiler_message", result.getErrorMessage(), "scope", "existing_function_body_and_control_flow",
-                "analysis_caveat", "Missing code may require independent byte decoding and explicit analysis repair; body extension alone cannot model exception-driven control flow");
+                "decompiler_message", result.getErrorMessage());
         } finally { d.dispose(); }
     }
     private JsonObject strings(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         String query = str(args, "query", "").toLowerCase(Locale.ROOT);
         int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
+        boolean includeNonLoaded = bool(args, "include_non_loaded");
+        if (bool(args, "raw")) return rawStrings(p, query, number(args, "min_length", 4, 4096), includeNonLoaded, offset, limit, monitor);
         DefinedDataIterator it = DefinedDataIterator.byDataInstance(p, StringDataInstance::isString);
         JsonArray rows = new JsonArray(); int matched = 0; boolean more = false;
         while (it.hasNext()) {
             monitor.checkCancelled(); Data data = it.next();
+            // Non-loaded ELF sections (.comment, .shstrtab, .strtab) are file metadata, not program memory.
+            if (!includeNonLoaded && !loaded(p, data.getAddress())) continue;
             String value = StringDataInstance.getStringDataInstance(data).getStringValue();
             if (value == null || !value.toLowerCase(Locale.ROOT).contains(query)) continue;
             if (matched++ < offset) continue;
@@ -234,6 +251,117 @@ public class Engine {
                 "truncated", value.length() > 4096, "length", data.getLength()));
         }
         return page(rows, offset, more);
+    }
+    static boolean bool(JsonObject args, String key) {
+        return args.has(key) && !args.get(key).isJsonNull() && args.get(key).getAsBoolean();
+    }
+    private static boolean loaded(Program p, Address a) {
+        MemoryBlock block = p.getMemory().getBlock(a);
+        return block != null && block.isLoaded();
+    }
+    /**
+     * Scan initialized memory for printable UTF-8 runs, independent of Ghidra's defined strings
+     * (its ASCII analyzer stops at the first non-ASCII byte, e.g. "esp\u00e9rons").
+     */
+    private JsonObject rawStrings(Program p, String query, int minLength, boolean includeNonLoaded,
+            int offset, int limit, TaskMonitor monitor) throws Exception {
+        JsonArray rows = new JsonArray(); int[] matched = {0}; boolean more = false;
+        Memory memory = p.getMemory(); byte[] chunk = new byte[65536];
+        RawRun run = new RawRun(query);
+        for (MemoryBlock block : memory.getBlocks()) {
+            if (!block.isInitialized() || (!includeNonLoaded && !block.isLoaded())) continue;
+            run.reset();
+            byte[] pending = new byte[4]; int need = 0, have = 0; long pendingStart = 0;
+            long size = block.getSize();
+            for (long base = 0; base < size && !more; base += chunk.length) {
+                monitor.checkCancelled();
+                int n = memory.getBytes(block.getStart().add(base), chunk, 0, (int) Math.min(chunk.length, size - base));
+                for (int i = 0; i < n && !more; i++) {
+                    int b = chunk[i] & 0xff; long at = base + i;  // block offset; an Address only per run
+                    int cp = -1, width = 0;
+                    if (need > 0) {
+                        if ((b & 0xc0) == 0x80) {
+                            pending[have++] = (byte) b;
+                            if (have < need) continue;
+                            cp = decode(pending, need); width = need; at = pendingStart; need = 0;
+                        } else {
+                            // A truncated sequence is invalid: it ends the run, then b is examined afresh.
+                            need = 0;
+                            more = emitRaw(rows, run, minLength, offset, limit, matched);
+                            run.reset();
+                            if (more) break;
+                        }
+                    }
+                    if (width == 0) {
+                        int expect = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
+                        if (expect > 1) { pending[0] = (byte) b; have = 1; need = expect; pendingStart = at; continue; }
+                        if (expect == 1) { cp = b; width = 1; }
+                    }
+                    if (printable(cp)) {
+                        if (run.start == null) run.start = block.getStart().add(at);
+                        run.add(cp, width);
+                        continue;
+                    }
+                    more = emitRaw(rows, run, minLength, offset, limit, matched);
+                    run.reset();
+                }
+            }
+            if (!more) more = emitRaw(rows, run, minLength, offset, limit, matched);
+            if (more) break;
+        }
+        JsonObject out = page(rows, offset, more);
+        out.addProperty("source", "raw_utf8_scan");
+        return out;
+    }
+    /**
+     * One printable run. value keeps the first MAX_VALUE code points; a sliding window over
+     * the whole run lets the query match anywhere in it, with memory bounded by the query.
+     */
+    private static final class RawRun {
+        static final int MAX_VALUE = 4096;
+        final String query; final int window;
+        final StringBuilder value = new StringBuilder(), tail = new StringBuilder();
+        Address start; int bytes, codePoints; boolean matched;
+        RawRun(String query) { this.query = query; window = 2 * query.length() + 16; reset(); }
+        void reset() {
+            start = null; value.setLength(0); tail.setLength(0);
+            bytes = 0; codePoints = 0; matched = query.isEmpty();
+        }
+        void add(int cp, int width) {
+            if (codePoints < MAX_VALUE) value.appendCodePoint(cp);
+            bytes += width; codePoints++;
+            if (matched) return;
+            tail.appendCodePoint(cp);
+            // Check 2*window characters, then keep the last window: consecutive checks overlap
+            // by window, so every match up to window characters long falls inside one of them.
+            if (tail.length() >= 2 * window) {
+                matched = contains(tail);
+                tail.delete(0, tail.length() - window);
+            }
+        }
+        boolean matches() { return matched || (matched = contains(tail)); }
+        private boolean contains(CharSequence text) {
+            return text.toString().toLowerCase(Locale.ROOT).contains(query);
+        }
+    }
+    private static int decode(byte[] bytes, int width) {
+        int cp = bytes[0] & (width == 2 ? 0x1f : width == 3 ? 0x0f : 0x07);
+        for (int i = 1; i < width; i++) cp = (cp << 6) | (bytes[i] & 0x3f);
+        int min = width == 2 ? 0x80 : width == 3 ? 0x800 : 0x10000;  // reject overlong encodings
+        return cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? -1 : cp;
+    }
+    private static boolean printable(int cp) {
+        if (cp < 0) return false;
+        if (cp == '\t' || cp == '\n' || cp == '\r') return true;
+        return cp >= 0x20 && cp != 0x7f && !(cp >= 0x80 && cp <= 0x9f);
+    }
+    private boolean emitRaw(JsonArray rows, RawRun run, int minLength, int offset, int limit, int[] matched) {
+        if (run.start == null || run.codePoints < minLength || !run.matches()) return false;
+        if (matched[0]++ < offset) return false;
+        if (rows.size() >= limit) return true;
+        rows.add(obj("address", address(run.start), "value", run.value.toString(),
+            "truncated", run.codePoints > RawRun.MAX_VALUE, "length", run.bytes));
+        return false;
     }
     private JsonObject ref(Program p, Reference r) {
         Function owner = p.getFunctionManager().getFunctionContaining(r.getFromAddress());
