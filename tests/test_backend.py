@@ -1056,3 +1056,48 @@ async def test_stop_worker_with_unreachable_bridge_decides_by_descriptor_pid(tmp
             process.kill()
             await process.wait()
         await manager.close()
+
+
+def _write_descriptor(runtime, instance_id, **fields):
+    runtime.mkdir(parents=True, exist_ok=True)
+    path = runtime / f"{instance_id}.json"
+    # Port 1 on loopback refuses connections: the bridge "does not answer".
+    descriptor = {"instance_id": instance_id, "api_version": "1", "token": "t",
+                  "endpoint": "http://127.0.0.1:1", "mode": "headless", **fields}
+    path.write_text(json.dumps(descriptor))
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize("case", ["dead_pid", "no_descriptor", "no_pid", "live_pid"])
+async def test_stop_worker_without_cached_client(tmp_path, case):
+    # list_instances drops a bridge that does not answer, so the client is often not cached.
+    from ghidra_mcp.backend import Session
+
+    runtime = tmp_path / "runtime"
+    manager = Manager(Config(runtime=runtime, workspace=tmp_path / "workspace"))
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "60")
+    try:
+        if case == "dead_pid":
+            process.kill()
+            await process.wait()
+            _write_descriptor(runtime, "foreign", pid=process.pid)
+        elif case == "no_pid":
+            _write_descriptor(runtime, "foreign")  # bridges before 0.4.1 wrote no pid
+        elif case == "live_pid":
+            _write_descriptor(runtime, "foreign", pid=process.pid)
+        manager.sessions["session"] = Session("foreign", "program")
+        assert (await manager.discover())["instances"] == [] and not manager.clients
+        if case in ("dead_pid", "no_descriptor"):
+            result = await manager.close_session("session", stop_worker=True)
+            assert result["worker_stopped"] is True
+            assert not manager.sessions and "foreign" not in manager.clients
+        else:
+            with pytest.raises(BridgeError, match="WORKER_UNREACHABLE"):
+                await manager.close_session("session", stop_worker=True)
+            assert "session" in manager.sessions
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        await manager.close()

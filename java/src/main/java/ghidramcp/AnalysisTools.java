@@ -233,9 +233,10 @@ public class AnalysisTools {
             Iterator<Function> overlaps = p.getFunctionManager().getFunctionsOverlapping(body);
             while (overlaps.hasNext()) if (overlaps.next() != f)
                 throw new BridgeException("FUNCTION_OVERLAP", "Requested body overlaps another function");
-            String name = str(args, "name", null);
-            if (name != null && !name.isEmpty()) Engine.validName(name);
-            else name = null;
+            // A blank name keeps Ghidra's default (FUN_...) name, as before.
+            String name = op.equals("create_function") ? str(args, "name", "") : "";
+            if (name.isBlank()) name = null;
+            else Engine.validName(name);
             JsonArray previous = f == null ? new JsonArray() : ranges(f.getBody(), 128);
             tx.begin();
             if (f == null) f = p.getFunctionManager().createFunction(name, entry, body, SourceType.USER_DEFINED);
@@ -269,6 +270,9 @@ public class AnalysisTools {
             if (decoded == null) throw new BridgeException("DECODE_FAILED", "Cannot decode " + address(probe));
             Address last = probe.addNoWrap(decoded.getLength() - 1);
             if (last.compareTo(end) > 0) throw new BridgeException("MISALIGNED_RANGE", "Range ends inside decoded instruction");
+            // A new instruction must not overlap an existing one further on in the range.
+            if (existing == null && !p.getListing().isUndefined(probe, last))
+                throw new BridgeException("CODE_CONFLICT", "Instruction decoded at " + address(probe) + " overlaps an existing code unit; clear it first");
             try { probe = last.next(); }
             catch (RuntimeException e) { probe = null; }
         }

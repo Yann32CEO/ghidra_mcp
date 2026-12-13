@@ -267,9 +267,10 @@ public class Engine {
             int offset, int limit, TaskMonitor monitor) throws Exception {
         JsonArray rows = new JsonArray(); int[] matched = {0}; boolean more = false;
         Memory memory = p.getMemory(); byte[] chunk = new byte[65536];
+        RawRun run = new RawRun(query);
         for (MemoryBlock block : memory.getBlocks()) {
             if (!block.isInitialized() || (!includeNonLoaded && !block.isLoaded())) continue;
-            Address runStart = null; StringBuilder run = new StringBuilder(); int runBytes = 0, codePoints = 0;
+            run.reset();
             byte[] pending = new byte[4]; int need = 0, have = 0; long pendingStart = 0;
             long size = block.getSize();
             for (long base = 0; base < size && !more; base += chunk.length) {
@@ -286,8 +287,8 @@ public class Engine {
                         } else {
                             // A truncated sequence is invalid: it ends the run, then b is examined afresh.
                             need = 0;
-                            more = emitRaw(rows, runStart, run, runBytes, codePoints, minLength, query, offset, limit, matched);
-                            runStart = null; run.setLength(0); runBytes = 0; codePoints = 0;
+                            more = emitRaw(rows, run, minLength, offset, limit, matched);
+                            run.reset();
                             if (more) break;
                         }
                     }
@@ -297,21 +298,51 @@ public class Engine {
                         if (expect == 1) { cp = b; width = 1; }
                     }
                     if (printable(cp)) {
-                        if (runStart == null) runStart = block.getStart().add(at);
-                        if (run.length() <= 4096) run.appendCodePoint(cp);
-                        runBytes += width; codePoints++;
+                        if (run.start == null) run.start = block.getStart().add(at);
+                        run.add(cp, width);
                         continue;
                     }
-                    more = emitRaw(rows, runStart, run, runBytes, codePoints, minLength, query, offset, limit, matched);
-                    runStart = null; run.setLength(0); runBytes = 0; codePoints = 0;
+                    more = emitRaw(rows, run, minLength, offset, limit, matched);
+                    run.reset();
                 }
             }
-            if (!more) more = emitRaw(rows, runStart, run, runBytes, codePoints, minLength, query, offset, limit, matched);
+            if (!more) more = emitRaw(rows, run, minLength, offset, limit, matched);
             if (more) break;
         }
         JsonObject out = page(rows, offset, more);
         out.addProperty("source", "raw_utf8_scan");
         return out;
+    }
+    /**
+     * One printable run. value keeps the first MAX_VALUE code points; a sliding window over
+     * the whole run lets the query match anywhere in it, with memory bounded by the query.
+     */
+    private static final class RawRun {
+        static final int MAX_VALUE = 4096;
+        final String query; final int window;
+        final StringBuilder value = new StringBuilder(), tail = new StringBuilder();
+        Address start; int bytes, codePoints; boolean matched;
+        RawRun(String query) { this.query = query; window = 2 * query.length() + 16; reset(); }
+        void reset() {
+            start = null; value.setLength(0); tail.setLength(0);
+            bytes = 0; codePoints = 0; matched = query.isEmpty();
+        }
+        void add(int cp, int width) {
+            if (codePoints < MAX_VALUE) value.appendCodePoint(cp);
+            bytes += width; codePoints++;
+            if (matched) return;
+            tail.appendCodePoint(cp);
+            // Check 2*window characters, then keep the last window: consecutive checks overlap
+            // by window, so every match up to window characters long falls inside one of them.
+            if (tail.length() >= 2 * window) {
+                matched = contains(tail);
+                tail.delete(0, tail.length() - window);
+            }
+        }
+        boolean matches() { return matched || (matched = contains(tail)); }
+        private boolean contains(CharSequence text) {
+            return text.toString().toLowerCase(Locale.ROOT).contains(query);
+        }
     }
     private static int decode(byte[] bytes, int width) {
         int cp = bytes[0] & (width == 2 ? 0x1f : width == 3 ? 0x0f : 0x07);
@@ -324,16 +355,12 @@ public class Engine {
         if (cp == '\t' || cp == '\n' || cp == '\r') return true;
         return cp >= 0x20 && cp != 0x7f && !(cp >= 0x80 && cp <= 0x9f);
     }
-    private boolean emitRaw(JsonArray rows, Address start, StringBuilder run, int bytes, int codePoints,
-            int minLength, String query, int offset, int limit, int[] matched) {
-        if (start == null || codePoints < minLength) return false;
-        String value = run.toString();
-        // Only the first 4097 characters are buffered, so a query matches within that prefix.
-        if (!value.toLowerCase(Locale.ROOT).contains(query)) return false;
+    private boolean emitRaw(JsonArray rows, RawRun run, int minLength, int offset, int limit, int[] matched) {
+        if (run.start == null || run.codePoints < minLength || !run.matches()) return false;
         if (matched[0]++ < offset) return false;
         if (rows.size() >= limit) return true;
-        rows.add(obj("address", address(start), "value", value.substring(0, Math.min(value.length(), 4096)),
-            "truncated", codePoints > 4096, "length", bytes));
+        rows.add(obj("address", address(run.start), "value", run.value.toString(),
+            "truncated", run.codePoints > RawRun.MAX_VALUE, "length", run.bytes));
         return false;
     }
     private JsonObject ref(Program p, Reference r) {

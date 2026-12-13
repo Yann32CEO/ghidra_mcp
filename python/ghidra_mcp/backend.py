@@ -544,23 +544,43 @@ class Manager:
 
     async def _stop_foreign_worker(self, instance_id: str) -> None:
         """Shut down a headless bridge this server did not start, and wait for its JVM."""
-        client = await self.client(instance_id)
-        try:
-            # Short bound, as in discover(): worker_lock is held and the default is 50 s.
-            health = await asyncio.wait_for(client.health(), 2)
-        except (httpx.HTTPError, OSError, TimeoutError):
-            health = None  # Unreachable: decide from the descriptor the bridge wrote.
-        info = health or client.descriptor
+        # Not self.client(): discover() drops a bridge that does not answer, and a dead
+        # worker's leftover descriptor is exactly what must be inspected here.
+        client = self.clients.get(instance_id)
+        if client is None:
+            descriptor = next(
+                (d for d in self.descriptors() if d["instance_id"] == instance_id), None
+            )
+            # A bridge removes its descriptor when it exits; with none left the worker is gone.
+            client = BridgeClient(descriptor) if descriptor else None
+            if client:
+                self.clients[instance_id] = client
+        health = None
+        if client:
+            try:
+                # Short bound, as in discover(): worker_lock is held and the default is 50 s.
+                health = await asyncio.wait_for(client.health(), 2)
+            except (httpx.HTTPError, OSError, TimeoutError, ValueError, AttributeError):
+                pass  # Unreachable or not this bridge: decide from its descriptor.
+            except BridgeError as exc:
+                if exc.code != "INSTANCE_MISMATCH":
+                    raise
+        info = health or (client.descriptor if client else {"mode": "headless"})
         if info.get("mode") != "headless":
             raise BridgeError("UNSUPPORTED_CAPABILITY", "Only headless workers can be stopped; the GUI is user-owned")
         pid = info.get("pid")
         if health is None:
-            if process_alive(pid):
+            if client and not isinstance(pid, int):
+                raise BridgeError(
+                    "WORKER_UNREACHABLE",
+                    "The bridge does not answer and its descriptor has no pid to check",
+                )
+            if client and process_alive(pid):
                 raise BridgeError(
                     "WORKER_UNREACHABLE",
                     f"Headless worker pid {pid} is running but its bridge does not answer",
                 )
-            # Already gone (a stale descriptor): only the bookkeeping is left.
+            # Already gone (no or a stale descriptor): only the bookkeeping is left.
         else:
             try:
                 await client.call("shutdown", arguments={"save": False})

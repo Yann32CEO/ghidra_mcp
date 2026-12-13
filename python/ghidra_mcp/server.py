@@ -160,7 +160,7 @@ async def search_strings(
     raw: bool = False,
     min_length: Annotated[int, Field(ge=1, le=4096)] = 4,
 ) -> dict:
-    """Search strings by case-insensitive substring. By default: Ghidra's defined strings in loaded memory (bridge 0.5.0+ skips non-loaded sections such as .comment/.strtab unless include_non_loaded). raw=True instead scans initialized bytes for printable UTF-8 runs of at least min_length characters, finding text Ghidra cut short at non-ASCII bytes or never defined. raw and include_non_loaded need bridge 0.5.0+."""
+    """Search strings by case-insensitive substring. By default: Ghidra's defined strings in loaded memory (bridge 0.5.0+ skips non-loaded sections such as .comment/.strtab unless include_non_loaded). raw=True instead scans initialized bytes for printable UTF-8 runs of at least min_length characters, finding text Ghidra cut short at non-ASCII bytes or never defined; the query matches anywhere in a run, and value holds its first 4096 characters. raw and include_non_loaded need bridge 0.5.0+."""
     arguments = {"query": query, "offset": offset, "limit": limit}
     if include_non_loaded:
         arguments["include_non_loaded"] = True

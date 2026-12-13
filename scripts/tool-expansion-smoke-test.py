@@ -261,6 +261,12 @@ async def main():
                 "apply_data_type", session_id=sid, address=utf8_address, data_type_path="/string-utf8"
             )
             assert text["value"].strip('"') == "MCP UTF-8 café fixture", text
+            # The query matches past the 4096 characters returned in value.
+            tail = (await call(
+                "search_strings", session_id=sid, query="mcp_tail_marker", raw=True
+            ))["items"]
+            assert len(tail) == 1 and tail[0]["truncated"], tail
+            assert len(tail[0]["value"]) == 4096 and tail[0]["length"] == 5120 + 15, tail
             loaded = await call("search_strings", session_id=sid, limit=1000)
             everything = await call(
                 "search_strings", session_id=sid, limit=1000, include_non_loaded=True
