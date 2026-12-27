@@ -112,7 +112,7 @@ For a function ending at a trap instruction such as `UD2`:
 
 Bounds: memory reads and preview decoding use at most 65536 bytes per request; listing disassembly is limited to a 65536-byte range. Clear/body operations are limited to 1 MiB; function bodies accept up to 128 ranges. Clearing definitions removes associated references but preserves bytes, function objects and processor context.
 
-After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. An older bridge reports `BRIDGE_UPGRADE_REQUIRED` for an operation, or an argument such as `raw` or an array datatype path, that needs a capability it lacks. A behaviour change inside an existing operation (for example, bridge 0.5.0 skipping non-loaded sections in `search_strings` by default) is not detected, so after reinstalling the extension check `bridge_version` with `list_instances`.
+After an update, restart Ghidra or reopen the headless worker to load the new bridge, then restart the Python server from your MCP client. The Python server compares each request with the capabilities the bridge advertises: an operation, or an argument such as `raw`, `exclude_metadata` or an array datatype path, that needs one an older bridge lacks is refused with `BRIDGE_UPGRADE_REQUIRED` and never sent. A behaviour change inside an existing operation (for example, bridge 0.5.0 skipping non-loaded sections in `search_strings` by default) is not detected, so after reinstalling the extension check `bridge_version` with `list_instances`.
 
 ## Headless use
 

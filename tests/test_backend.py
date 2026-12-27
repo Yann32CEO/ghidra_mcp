@@ -767,26 +767,41 @@ def test_log_scanner_reads_incrementally_and_matches_across_reads(tmp_path):
     assert not LogScanner(None, LOADER_OPTION_REJECTED).found()
 
 
-def _validate_like_fastmcp(arguments):
-    # FastMCP's call_fn_with_arg_validation: pre_parse_json, then model_validate.
-    from ghidra_mcp.server import mcp
+async def _import_through_mcp(monkeypatch, value):
+    """Call import_binary through FastMCP's public path; return what reached the backend."""
+    from ghidra_mcp import server
 
-    meta = mcp._tool_manager.get_tool("import_binary").fn_metadata
-    return meta.arg_model.model_validate(meta.pre_parse_json(arguments))
+    received = []
+
+    async def fake_call(ctx, name, *args, **kwargs):
+        received.append((name, args))
+        return {"job_id": "job"}
+
+    monkeypatch.setattr(server, "call", fake_call)
+    arguments = {"binary_path": "x", "analysis_timeout_seconds": value}
+    try:
+        await server.mcp.call_tool("import_binary", arguments)
+    except Exception as exc:
+        return received, exc
+    return received, None
 
 
 @pytest.mark.parametrize("value", [True, "60", "true", 60.0, "60.0", 0, 86401, 1.5])
-def test_mcp_layer_rejects_coerced_analysis_timeout(value):
-    from pydantic import ValidationError
+async def test_mcp_layer_rejects_coerced_analysis_timeout(monkeypatch, value):
+    from mcp.server.fastmcp.exceptions import ToolError
 
-    with pytest.raises(ValidationError):
-        _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
+    received, error = await _import_through_mcp(monkeypatch, value)
+    assert isinstance(error, ToolError)
+    assert "validation error" in str(error) and "analysis_timeout_seconds" in str(error)
+    assert not received
 
 
 @pytest.mark.parametrize("value", [1, 60, 86400, None])
-def test_mcp_layer_accepts_integer_analysis_timeout(value):
-    args = _validate_like_fastmcp({"binary_path": "x", "analysis_timeout_seconds": value})
-    assert args.analysis_timeout_seconds == value
+async def test_mcp_layer_accepts_integer_analysis_timeout(monkeypatch, value):
+    received, error = await _import_through_mcp(monkeypatch, value)
+    assert error is None
+    [(name, args)] = received
+    assert name == "import_binary" and args[-1] == value and type(args[-1]) is type(value)
 
 
 async def test_rejected_base_address_reported_even_when_ghidra_exits_nonzero(tmp_path):
@@ -817,9 +832,20 @@ async def test_rejected_base_address_reported_even_when_ghidra_exits_nonzero(tmp
 
 
 @pytest.mark.parametrize("how", ["cancel_job", "close_manager"])
-async def test_cancel_during_base_address_poll_stops_import(tmp_path, how):
+async def test_cancel_during_base_address_poll_stops_import(tmp_path, monkeypatch, how):
     import os
 
+    from ghidra_mcp.backend import LogScanner
+
+    polls = 0
+    found = LogScanner.found
+
+    def counted(scanner):
+        nonlocal polls
+        polls += 1
+        return found(scanner)
+
+    monkeypatch.setattr(LogScanner, "found", counted)
     pidfile = tmp_path / "pid"
     fake = _fake_headless(tmp_path, f"echo $$ > {pidfile}\nexec sleep 60")
     manager = Manager(
@@ -833,12 +859,11 @@ async def test_cancel_during_base_address_poll_stops_import(tmp_path, how):
             str(binary), language_id="ARM:LE:32:v7", base_address="0x8000000"
         )
         task = manager.tasks[job["job_id"]]
-        for _ in range(100):  # wait until the JVM stand-in runs and the poll loop has spun
-            if pidfile.exists() and pidfile.read_text().strip():
+        for _ in range(200):  # wait until the JVM stand-in runs and the log was polled twice
+            if polls >= 2 and pidfile.exists() and pidfile.read_text().strip():
                 break
             await asyncio.sleep(0.05)
-        await asyncio.sleep(1.2)  # at least two 0.5 s polls
-        assert not task.done()
+        assert polls >= 2 and not task.done()
         pid = int(pidfile.read_text())
         if how == "cancel_job":
             status = await manager.get_job(job["job_id"], cancel=True)
