@@ -20,6 +20,10 @@ __attribute__((noinline)) int middle(int value) {
     return leaf(value) ^ 0x41;
 }
 
+/* A second symbol at the same address: renaming to it is a duplicate. */
+int alias_target(int value) { return value ^ 0x55; }
+extern int alias_twin(int value) __attribute__((alias("alias_target")));
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "test") == 0) return middle(mcp_type_fixture[0]);
     return mcp_patch_fixture[0] + mcp_utf8_fixture[argc] + mcp_long_fixture[argc];

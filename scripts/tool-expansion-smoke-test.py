@@ -90,7 +90,7 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.5.0", bridge
+            assert bridge["bridge_version"] == "0.5.1", bridge
             assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
@@ -229,6 +229,42 @@ async def main():
                 name="bad name",
             )
             assert (await call("get_program_info", session_id=sid))["revision"] == revision
+            # Bridge 0.5.1: a name already used at the same address is refused before the edit.
+            symbols = {
+                fields[2]: f"ram:{int(fields[0], 16):08x}"
+                for fields in map(str.split, subprocess.run(
+                    ["nm", str(fixture)], check=True, capture_output=True, text=True,
+                ).stdout.splitlines())
+                if len(fields) == 3
+            }
+            assert symbols["alias_target"] == symbols["alias_twin"], symbols
+            assert symbols["data_start"] == symbols["__data_start"], symbols
+            aliased = await call("get_function", session_id=sid, address=symbols["alias_target"])
+            taken = ({"alias_target", "alias_twin"} - {aliased["name"]}).pop()
+            for tool in ("rename_function", "rename_symbol"):
+                await error(
+                    tool, "SYMBOL_EXISTS", session_id=sid, address=symbols["alias_target"],
+                    name=taken,
+                )
+            # Only one of the two is primary, so exactly one of these names is taken.
+            refused = 0
+            for name in ("data_start", "__data_start"):
+                response = await client.call_tool("rename_symbol", {
+                    "session_id": sid, "address": symbols["data_start"], "name": name,
+                })
+                if response.isError:
+                    assert "SYMBOL_EXISTS" in response.content[0].text, response.content
+                    refused += 1
+                    assert (
+                        await call("get_program_info", session_id=sid)
+                    )["revision"] == revision
+                else:
+                    revision = (await call("get_program_info", session_id=sid))["revision"]
+            assert refused == 1, refused
+            # The same name at a different address is legal in Ghidra and stays allowed.
+            await call(
+                "rename_symbol", session_id=sid, address=symbols["data_start"], name="alias_twin"
+            )
             await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
             grid = await call(
                 "apply_data_type", session_id=sid, address=type_address,

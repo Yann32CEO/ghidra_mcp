@@ -160,6 +160,7 @@ public class Engine {
             case "get_call_graph": out = callGraph(p, args, monitor); break;
             case "rename_function": {
                 Function f = function(p, args); String old = f.getName(), name = validName(required(args, "name"));
+                checkRename(p, f.getSymbol(), name);
                 mutate(p, () -> f.setName(name, SourceType.USER_DEFINED));
                 out = obj("old_name", old, "function", functionInfo(f)); break;
             }
@@ -167,6 +168,7 @@ public class Engine {
                 Address a = parse(p, required(args, "address"));
                 Symbol symbol = p.getSymbolTable().getPrimarySymbol(a);
                 String old = symbol == null ? null : symbol.getName(), name = validName(required(args, "name"));
+                if (symbol != null) checkRename(p, symbol, name);
                 mutate(p, () -> {
                     if (symbol == null) p.getSymbolTable().createLabel(a, name, SourceType.USER_DEFINED);
                     else symbol.setName(name, SourceType.USER_DEFINED);
@@ -205,6 +207,20 @@ public class Engine {
             throw new BridgeException("INVALID_ARGUMENT", "Invalid symbol name: " + e.getMessage());
         }
         return name;
+    }
+    /** The refusals Symbol.setName would raise mid-transaction, checked before one opens. */
+    private static void checkRename(Program p, Symbol symbol, String name) {
+        Address a = symbol.getAddress();
+        if (symbol.getSymbolType() == SymbolType.LABEL)
+            for (var register : p.getRegisters(a))
+                if (register.getName().equals(symbol.getName()))
+                    throw new BridgeException("INVALID_ARGUMENT", "Register symbol may not be renamed: " + symbol.getName());
+        // Ghidra resets a function given its own default name to that default, without a duplicate check.
+        if (symbol.getSymbolType() == SymbolType.FUNCTION && name.equals(SymbolUtilities.getDefaultFunctionName(a))) return;
+        // Functions and labels may share a name across addresses, but not at one address.
+        Symbol existing = p.getSymbolTable().getSymbol(name, a, symbol.getParentNamespace());
+        if (existing != null && !existing.equals(symbol))
+            throw new BridgeException("SYMBOL_EXISTS", "A symbol named " + name + " already exists at " + address(a));
     }
     private String required(JsonObject a, String key) {
         String value = str(a, key, "");
