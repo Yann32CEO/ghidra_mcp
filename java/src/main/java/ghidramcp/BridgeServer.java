@@ -70,8 +70,8 @@ public class BridgeServer implements AutoCloseable {
         return Engine.obj("instance_id", instanceId, "api_version", API_VERSION, "mode", host.mode(),
             "pid", ProcessHandle.current().pid(), "ghidra_version", Application.getApplicationVersion(), "bridge_version", "0.5.1",
             "capabilities", host.mode().equals("gui")
-                ? List.of("inspect", "edit", "analysis", "gui", "memory", "analysis_repair", "memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols", "listing_filters")
-                : List.of("inspect", "edit", "analysis", "memory", "analysis_repair", "memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols", "listing_filters"));
+                ? List.of("inspect", "edit", "analysis", "gui", "memory", "analysis_repair", "memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols", "listing_filters", "xref_filters")
+                : List.of("inspect", "edit", "analysis", "memory", "analysis_repair", "memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols", "listing_filters", "xref_filters"));
     }
     private JsonObject error(String code, String message) {
         return Engine.obj("error", Engine.obj("code", code, "message", message == null ? code : message));

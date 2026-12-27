@@ -391,11 +391,30 @@ public class Engine {
         if (direction.equals("to")) it = p.getReferenceManager().getReferencesTo(a);
         else if (direction.equals("from")) it = Arrays.asList(p.getReferenceManager().getReferencesFrom(a)).iterator();
         else throw new BridgeException("INVALID_ARGUMENT", "direction must be to or from");
+        boolean excludeMetadata = bool(args, "exclude_metadata");
+        if (excludeMetadata && !direction.equals("to"))
+            throw new BridgeException("INVALID_ARGUMENT", "exclude_metadata applies to direction=to only");
         int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
-        for (int n = 0; n < offset && it.hasNext(); n++) { monitor.checkCancelled(); it.next(); }
-        JsonArray rows = new JsonArray();
-        while (it.hasNext() && rows.size() < limit) { monitor.checkCancelled(); rows.add(ref(p, it.next())); }
-        return page(rows, offset, it.hasNext());
+        JsonArray rows = new JsonArray(); int matched = 0; boolean more = false;
+        while (it.hasNext()) {
+            monitor.checkCancelled(); Reference r = it.next();
+            if (excludeMetadata && metadata(p, r)) continue;
+            if (matched++ < offset) continue;
+            if (rows.size() >= limit) { more = true; break; }
+            rows.add(ref(p, r));
+        }
+        return page(rows, offset, more);
+    }
+    /** Frame tables that list every function. Exception handler tables (.xdata, .gcc_except_table) are not here: they are evidence. */
+    private static final Set<String> FRAME_TABLES = Set.of(".eh_frame", ".eh_frame_hdr", ".debug_frame",
+        ".pdata", ".ARM.exidx", "__eh_frame", "__unwind_info");
+    /** Bookkeeping, not use by the program: entry-point markers, non-loaded file structures, frame tables. */
+    private static boolean metadata(Program p, Reference r) {
+        if (r.isEntryPointReference()) return true;
+        Address from = r.getFromAddress();
+        if (from.isMemoryAddress() && !from.isLoadedMemoryAddress()) return true;
+        MemoryBlock block = p.getMemory().getBlock(from);
+        return block != null && FRAME_TABLES.contains(block.getName());
     }
     private JsonObject context(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         Function f = function(p, args);

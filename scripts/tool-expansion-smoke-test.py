@@ -229,6 +229,45 @@ async def main():
                 name="bad name",
             )
             assert (await call("get_program_info", session_id=sid))["revision"] == revision
+            # Bridge 0.5.1: exclude_metadata drops bookkeeping sources and nothing else.
+            async def xrefs(address, **arguments):
+                return await call("get_xrefs", session_id=sid, address=address, **arguments)
+
+            blocks = (await call("get_memory_map", session_id=sid))["blocks"]
+
+            def is_metadata(ref):
+                space, _, value = ref["from"].rpartition(":")
+                return space != "ram" or any(
+                    block["name"] in (".eh_frame", ".eh_frame_hdr")
+                    and block["start"] <= ref["from"] <= block["end"]
+                    for block in blocks
+                )
+
+            leaf = next(
+                item["address"] for item in (
+                    await call("list_functions", session_id=sid, query="leaf")
+                )["items"] if item["name"] == "leaf"
+            )
+            init_target = None
+            for item in (await call("list_functions", session_id=sid, limit=1000))["items"]:
+                everything = (await xrefs(item["address"], limit=1000))["items"]
+                kept = (await xrefs(item["address"], limit=1000, exclude_metadata=True))["items"]
+                assert kept == [ref for ref in everything if not is_metadata(ref)], item
+                if item["name"] == "frame_dummy":
+                    init_target = kept
+                if item["address"] == leaf:
+                    assert len(everything) > len(kept) == 1, everything
+                    assert kept[0]["function"]["name"] == "middle", kept
+            assert init_target, "the .init_array pointer to frame_dummy must be kept"
+            page = await xrefs(leaf, limit=1, exclude_metadata=True)
+            assert not page["truncated"] and page["next_offset"] is None, page
+            page = await xrefs(leaf, offset=1, exclude_metadata=True)
+            assert page["items"] == [] and not page["truncated"], page
+            await error(
+                "get_xrefs", "INVALID_ARGUMENT", session_id=sid, address=leaf,
+                direction="from", exclude_metadata=True,
+            )
+
             # Bridge 0.5.1: a name already used at the same address is refused before the edit.
             symbols = {
                 fields[2]: f"ram:{int(fields[0], 16):08x}"

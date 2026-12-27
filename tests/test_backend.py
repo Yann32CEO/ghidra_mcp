@@ -998,6 +998,8 @@ async def test_decompile_tool_drops_repeated_caveat(monkeypatch):
         ("search_strings", {"raw": True, "min_length": 4}, ["listing_filters"]),
         ("search_strings", {"include_non_loaded": True}, ["listing_filters"]),
         ("apply_data_type", {"data_type_path": "/byte"}, ["types"]),
+        ("get_xrefs", {"address": "ram:1000", "direction": "to"}, []),
+        ("get_xrefs", {"address": "ram:1000", "exclude_metadata": True}, ["xref_filters"]),
         ("apply_data_type", {"data_type_path": "/char[16]"}, ["types", "listing_filters"]),
         ("apply_data_type", {"data_type_path": "/string", "length": 9}, ["types", "listing_filters"]),
         ("patch_memory", {}, ["memory_patch"]),
