@@ -40,12 +40,13 @@ OPERATION_CAPABILITIES = {
     "list_external_symbols": "external_symbols",
     "get_call_graph": "call_graph",
 }
-# Arguments added to existing operations by bridge 0.5.0. Older bridges ignore unknown
+# Arguments added to existing operations by bridge 0.5.0 and later. Older bridges ignore unknown
 # arguments silently, so a request that sets one is refused rather than half-honoured.
 ARGUMENT_CAPABILITIES = {
     "list_functions": ("listing_filters", ("exclude_thunks", "compact")),
     "search_strings": ("listing_filters", ("include_non_loaded", "raw")),
     "apply_data_type": ("listing_filters", ("length",)),
+    "get_xrefs": ("xref_filters", ("exclude_metadata",)),
 }
 
 

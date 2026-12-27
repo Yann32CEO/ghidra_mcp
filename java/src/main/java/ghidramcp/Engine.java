@@ -160,6 +160,7 @@ public class Engine {
             case "get_call_graph": out = callGraph(p, args, monitor); break;
             case "rename_function": {
                 Function f = function(p, args); String old = f.getName(), name = validName(required(args, "name"));
+                checkRename(p, f.getSymbol(), name);
                 mutate(p, () -> f.setName(name, SourceType.USER_DEFINED));
                 out = obj("old_name", old, "function", functionInfo(f)); break;
             }
@@ -167,6 +168,7 @@ public class Engine {
                 Address a = parse(p, required(args, "address"));
                 Symbol symbol = p.getSymbolTable().getPrimarySymbol(a);
                 String old = symbol == null ? null : symbol.getName(), name = validName(required(args, "name"));
+                if (symbol != null) checkRename(p, symbol, name);
                 mutate(p, () -> {
                     if (symbol == null) p.getSymbolTable().createLabel(a, name, SourceType.USER_DEFINED);
                     else symbol.setName(name, SourceType.USER_DEFINED);
@@ -205,6 +207,22 @@ public class Engine {
             throw new BridgeException("INVALID_ARGUMENT", "Invalid symbol name: " + e.getMessage());
         }
         return name;
+    }
+    /** The refusals Symbol.setName would raise mid-transaction, checked before one opens. */
+    private static void checkRename(Program p, Symbol symbol, String name) {
+        Address a = symbol.getAddress();
+        if (symbol.getSymbolType() == SymbolType.LABEL)
+            for (var register : p.getRegisters(a))
+                if (register.getName().equals(symbol.getName()))
+                    throw new BridgeException("INVALID_ARGUMENT", "Register symbol may not be renamed: " + symbol.getName());
+        // Unchanged is a no-op, even for a default thunk that shows its target's name.
+        if (name.equals(symbol.getName())) return;
+        // Ghidra resets a function given its own default name to that default, without a duplicate check.
+        if (symbol.getSymbolType() == SymbolType.FUNCTION && name.equals(SymbolUtilities.getDefaultFunctionName(a))) return;
+        // Functions and labels may share a name across addresses, but not at one address.
+        Symbol existing = p.getSymbolTable().getSymbol(name, a, symbol.getParentNamespace());
+        if (existing != null && !existing.equals(symbol))
+            throw new BridgeException("SYMBOL_EXISTS", "A symbol named " + name + " already exists at " + address(a));
     }
     private String required(JsonObject a, String key) {
         String value = str(a, key, "");
@@ -375,11 +393,32 @@ public class Engine {
         if (direction.equals("to")) it = p.getReferenceManager().getReferencesTo(a);
         else if (direction.equals("from")) it = Arrays.asList(p.getReferenceManager().getReferencesFrom(a)).iterator();
         else throw new BridgeException("INVALID_ARGUMENT", "direction must be to or from");
+        boolean excludeMetadata = bool(args, "exclude_metadata");
+        if (excludeMetadata && !direction.equals("to"))
+            throw new BridgeException("INVALID_ARGUMENT", "exclude_metadata applies to direction=to only");
         int offset = number(args, "offset", 0, 10000000), limit = number(args, "limit", 100, 1000);
-        for (int n = 0; n < offset && it.hasNext(); n++) { monitor.checkCancelled(); it.next(); }
-        JsonArray rows = new JsonArray();
-        while (it.hasNext() && rows.size() < limit) { monitor.checkCancelled(); rows.add(ref(p, it.next())); }
-        return page(rows, offset, it.hasNext());
+        JsonArray rows = new JsonArray(); int matched = 0; boolean more = false;
+        while (it.hasNext()) {
+            monitor.checkCancelled(); Reference r = it.next();
+            if (excludeMetadata && metadata(p, r)) continue;
+            if (matched++ < offset) continue;
+            if (rows.size() >= limit) { more = true; break; }
+            rows.add(ref(p, r));
+        }
+        return page(rows, offset, more);
+    }
+    /** Frame tables that list every function. Exception handler tables (.xdata, .gcc_except_table) are not here: they are evidence. */
+    private static final Set<String> FRAME_TABLES = Set.of(".eh_frame", ".eh_frame_hdr", ".debug_frame",
+        ".pdata", ".ARM.exidx", "__eh_frame", "__unwind_info");
+    /** Bookkeeping, not use by the program: entry-point markers, non-loaded file structures, frame tables. */
+    private static boolean metadata(Program p, Reference r) {
+        if (r.isEntryPointReference()) return true;
+        Address from = r.getFromAddress();
+        if (from.isMemoryAddress() && !from.isLoadedMemoryAddress()) return true;
+        MemoryBlock block = p.getMemory().getBlock(from);
+        // Code can be hidden in a frame table (or a section named like one): never drop its references.
+        return block != null && FRAME_TABLES.contains(block.getName())
+            && p.getListing().getInstructionContaining(from) == null;
     }
     private JsonObject context(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         Function f = function(p, args);

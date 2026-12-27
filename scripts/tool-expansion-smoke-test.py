@@ -90,7 +90,7 @@ async def main():
             instances = await call("list_instances")
             assert len(instances["instances"]) == 1, instances
             bridge = instances["instances"][0]
-            assert bridge["bridge_version"] == "0.5.0", bridge
+            assert bridge["bridge_version"] == "0.5.1", bridge
             assert {"memory_search", "memory_patch", "types", "call_graph", "function_cfg", "external_symbols"}.issubset(
                 bridge["capabilities"]
             ), bridge
@@ -229,6 +229,82 @@ async def main():
                 name="bad name",
             )
             assert (await call("get_program_info", session_id=sid))["revision"] == revision
+            # Bridge 0.5.1: exclude_metadata drops bookkeeping sources and nothing else.
+            async def xrefs(address, **arguments):
+                return await call("get_xrefs", session_id=sid, address=address, **arguments)
+
+            blocks = (await call("get_memory_map", session_id=sid))["blocks"]
+
+            def is_metadata(ref):
+                space, _, value = ref["from"].rpartition(":")
+                return space != "ram" or any(
+                    block["name"] in (".eh_frame", ".eh_frame_hdr")
+                    and block["start"] <= ref["from"] <= block["end"]
+                    for block in blocks
+                )
+
+            leaf = next(
+                item["address"] for item in (
+                    await call("list_functions", session_id=sid, query="leaf")
+                )["items"] if item["name"] == "leaf"
+            )
+            init_target = None
+            for item in (await call("list_functions", session_id=sid, limit=1000))["items"]:
+                everything = (await xrefs(item["address"], limit=1000))["items"]
+                kept = (await xrefs(item["address"], limit=1000, exclude_metadata=True))["items"]
+                assert kept == [ref for ref in everything if not is_metadata(ref)], item
+                if item["name"] == "frame_dummy":
+                    init_target = kept
+                if item["address"] == leaf:
+                    assert len(everything) > len(kept) == 1, everything
+                    assert kept[0]["function"]["name"] == "middle", kept
+            assert init_target, "the .init_array pointer to frame_dummy must be kept"
+            page = await xrefs(leaf, limit=1, exclude_metadata=True)
+            assert not page["truncated"] and page["next_offset"] is None, page
+            page = await xrefs(leaf, offset=1, exclude_metadata=True)
+            assert page["items"] == [] and not page["truncated"], page
+            await error(
+                "get_xrefs", "INVALID_ARGUMENT", session_id=sid, address=leaf,
+                direction="from", exclude_metadata=True,
+            )
+
+            # Bridge 0.5.1: a name already used at the same address is refused before the edit.
+            symbols = {
+                fields[2]: f"ram:{int(fields[0], 16):08x}"
+                for fields in map(str.split, subprocess.run(
+                    ["nm", str(fixture)], check=True, capture_output=True, text=True,
+                ).stdout.splitlines())
+                if len(fields) == 3
+            }
+            assert symbols["alias_target"] == symbols["alias_twin"], symbols
+            assert symbols["data_start"] == symbols["__data_start"], symbols
+            aliased = await call("get_function", session_id=sid, address=symbols["alias_target"])
+            taken = ({"alias_target", "alias_twin"} - {aliased["name"]}).pop()
+            for tool in ("rename_function", "rename_symbol"):
+                await error(
+                    tool, "SYMBOL_EXISTS", session_id=sid, address=symbols["alias_target"],
+                    name=taken,
+                )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
+            # Only one of the two is primary, so exactly one of these names is taken.
+            refused = 0
+            for name in ("data_start", "__data_start"):
+                response = await client.call_tool("rename_symbol", {
+                    "session_id": sid, "address": symbols["data_start"], "name": name,
+                })
+                if response.isError:
+                    assert "SYMBOL_EXISTS" in response.content[0].text, response.content
+                    refused += 1
+                    assert (
+                        await call("get_program_info", session_id=sid)
+                    )["revision"] == revision
+                else:
+                    revision = (await call("get_program_info", session_id=sid))["revision"]
+            assert refused == 1, refused
+            # The same name at a different address is legal in Ghidra and stays allowed.
+            await call(
+                "rename_symbol", session_id=sid, address=symbols["data_start"], name="alias_twin"
+            )
             await call("clear_listing", session_id=sid, start=type_address, end=plus(type_address, 7))
             grid = await call(
                 "apply_data_type", session_id=sid, address=type_address,
@@ -328,6 +404,60 @@ async def main():
             assert {(e["type"], e["to"]) for e in tail["edges"] if e["from"] == branch["address"]} == {
                 (e["type"], e["to"]) for e in cfg["edges"] if e["from"] == entry
             }, tail
+
+            # A default-named thunk shows its target's name; renaming it to that is a no-op.
+            thunk = await call("get_function", session_id=sid, address=symbols["plain_thunk"])
+            assert thunk["name"] == "plain_thunk" and thunk["thunk"], thunk
+            await call(
+                "rename_function", session_id=sid, address=symbols["thunk_target"], name="thunk_twin"
+            )
+            await error(
+                "rename_function", "SYMBOL_EXISTS", session_id=sid, address=thunk["address"],
+                name="thunk_twin",
+            )
+            default_name = "FUN_" + thunk["address"].split(":")[1]
+            for name in (default_name, "thunk_twin"):
+                renamed = await call(
+                    "rename_function", session_id=sid, address=thunk["address"], name=name
+                )
+                assert renamed["function"]["name"] == "thunk_twin", renamed
+
+            # Code hidden in a frame table is a real caller, so exclude_metadata keeps it.
+            frame = next(block for block in blocks if block["name"] == ".eh_frame")
+            cave = plus(frame["start"], 16)
+            distance = int(leaf.split(":")[1], 16) - int(plus(cave, 5).split(":")[1], 16)
+            code = b"\xe8" + distance.to_bytes(4, "little", signed=True) + b"\xc3"
+            original_bytes = await call("read_memory", session_id=sid, address=cave, length=len(code))
+            await call("clear_listing", session_id=sid, start=frame["start"], end=frame["end"])
+            await call(
+                "patch_memory", session_id=sid, address=cave,
+                expected_hex=original_bytes["hex"], patch_hex=code.hex(),
+            )
+            await call("disassemble_range", session_id=sid, start=cave, end=plus(cave, 5))
+            hidden = [ref["from"] for ref in (await xrefs(leaf, exclude_metadata=True))["items"]]
+            assert cave in hidden, hidden
+            await call("close_session", session_id=sid, save=False)
+
+            # Ghidra never renames a memory-mapped register's label.
+            raw_image = scratch / "raw.bin"
+            raw_image.write_bytes(bytes(64))
+            job = await call(
+                "import_binary", binary_path=str(raw_image), language_id="PIC-16:LE:16:PIC-16C5x",
+                base_address="0x0", analyze=False,
+            )
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = await call("get_job", job_id=job["job_id"])
+                if state["state"] in ("failed", "completed", "cancelled"):
+                    break
+                await asyncio.sleep(0.4)
+            assert state["state"] == "completed", state
+            sid = state["result"]["session_id"]
+            revision = (await call("get_program_info", session_id=sid))["revision"]
+            await error(
+                "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address="DATA:0", name="renamed"
+            )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
             await call("close_session", session_id=sid, save=False)
 
     summary = {"checks": checks, "calls": len(checks), "artifact_directory": str(scratch), "passed": True}
