@@ -179,7 +179,7 @@ async def get_xrefs(
     limit: Limit = 100,
     exclude_metadata: bool = False,
 ) -> dict:
-    """Return references to/from one exact address, including the source function where known. exclude_metadata (direction=to, bridge 0.5.1+) drops bookkeeping sources: "Entry Point" markers, non-loaded file structures such as ELF section headers, and frame tables such as .eh_frame and .pdata. Pointers in .init_array, .got, vtables and exception handler tables are kept."""
+    """Return references to/from one exact address, including the source function where known. exclude_metadata (direction=to, bridge 0.5.1+) drops bookkeeping sources: "Entry Point" markers, non-loaded file structures such as ELF section headers, and frame tables such as .eh_frame and .pdata. References made by instructions, even inside a frame table, and pointers in .init_array, .got, vtables and exception handler tables are kept."""
     arguments = {"address": address, "direction": direction, "offset": offset, "limit": limit}
     if exclude_metadata:
         arguments["exclude_metadata"] = True

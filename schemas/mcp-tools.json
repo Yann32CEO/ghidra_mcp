@@ -330,7 +330,7 @@
   },
   {
     "name": "get_xrefs",
-    "description": "Return references to/from one exact address, including the source function where known. exclude_metadata (direction=to, bridge 0.5.1+) drops bookkeeping sources: \"Entry Point\" markers, non-loaded file structures such as ELF section headers, and frame tables such as .eh_frame and .pdata. Pointers in .init_array, .got, vtables and exception handler tables are kept.",
+    "description": "Return references to/from one exact address, including the source function where known. exclude_metadata (direction=to, bridge 0.5.1+) drops bookkeeping sources: \"Entry Point\" markers, non-loaded file structures such as ELF section headers, and frame tables such as .eh_frame and .pdata. References made by instructions, even inside a frame table, and pointers in .init_array, .got, vtables and exception handler tables are kept.",
     "inputSchema": {
       "properties": {
         "session_id": {

@@ -285,6 +285,7 @@ async def main():
                     tool, "SYMBOL_EXISTS", session_id=sid, address=symbols["alias_target"],
                     name=taken,
                 )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
             # Only one of the two is primary, so exactly one of these names is taken.
             refused = 0
             for name in ("data_start", "__data_start"):
@@ -403,6 +404,60 @@ async def main():
             assert {(e["type"], e["to"]) for e in tail["edges"] if e["from"] == branch["address"]} == {
                 (e["type"], e["to"]) for e in cfg["edges"] if e["from"] == entry
             }, tail
+
+            # A default-named thunk shows its target's name; renaming it to that is a no-op.
+            thunk = await call("get_function", session_id=sid, address=symbols["plain_thunk"])
+            assert thunk["name"] == "plain_thunk" and thunk["thunk"], thunk
+            await call(
+                "rename_function", session_id=sid, address=symbols["thunk_target"], name="thunk_twin"
+            )
+            await error(
+                "rename_function", "SYMBOL_EXISTS", session_id=sid, address=thunk["address"],
+                name="thunk_twin",
+            )
+            default_name = "FUN_" + thunk["address"].split(":")[1]
+            for name in (default_name, "thunk_twin"):
+                renamed = await call(
+                    "rename_function", session_id=sid, address=thunk["address"], name=name
+                )
+                assert renamed["function"]["name"] == "thunk_twin", renamed
+
+            # Code hidden in a frame table is a real caller, so exclude_metadata keeps it.
+            frame = next(block for block in blocks if block["name"] == ".eh_frame")
+            cave = plus(frame["start"], 16)
+            distance = int(leaf.split(":")[1], 16) - int(plus(cave, 5).split(":")[1], 16)
+            code = b"\xe8" + distance.to_bytes(4, "little", signed=True) + b"\xc3"
+            original_bytes = await call("read_memory", session_id=sid, address=cave, length=len(code))
+            await call("clear_listing", session_id=sid, start=frame["start"], end=frame["end"])
+            await call(
+                "patch_memory", session_id=sid, address=cave,
+                expected_hex=original_bytes["hex"], patch_hex=code.hex(),
+            )
+            await call("disassemble_range", session_id=sid, start=cave, end=plus(cave, 5))
+            hidden = [ref["from"] for ref in (await xrefs(leaf, exclude_metadata=True))["items"]]
+            assert cave in hidden, hidden
+            await call("close_session", session_id=sid, save=False)
+
+            # Ghidra never renames a memory-mapped register's label.
+            raw_image = scratch / "raw.bin"
+            raw_image.write_bytes(bytes(64))
+            job = await call(
+                "import_binary", binary_path=str(raw_image), language_id="PIC-16:LE:16:PIC-16C5x",
+                base_address="0x0", analyze=False,
+            )
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = await call("get_job", job_id=job["job_id"])
+                if state["state"] in ("failed", "completed", "cancelled"):
+                    break
+                await asyncio.sleep(0.4)
+            assert state["state"] == "completed", state
+            sid = state["result"]["session_id"]
+            revision = (await call("get_program_info", session_id=sid))["revision"]
+            await error(
+                "rename_symbol", "INVALID_ARGUMENT", session_id=sid, address="DATA:0", name="renamed"
+            )
+            assert (await call("get_program_info", session_id=sid))["revision"] == revision
             await call("close_session", session_id=sid, save=False)
 
     summary = {"checks": checks, "calls": len(checks), "artifact_directory": str(scratch), "passed": True}

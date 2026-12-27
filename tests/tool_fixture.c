@@ -24,8 +24,15 @@ __attribute__((noinline)) int middle(int value) {
 int alias_target(int value) { return value ^ 0x55; }
 extern int alias_twin(int value) __attribute__((alias("alias_target")));
 
+/* A thunk with a second, local symbol, for renames to a name it already shows. */
+__attribute__((noinline)) int thunk_target(int value) { return value * 3; }
+__asm__(".pushsection .text\n.globl plain_thunk\n.type plain_thunk, @function\n"
+        "plain_thunk:\nthunk_twin:\n    jmp thunk_target\n"
+        ".size plain_thunk, .-plain_thunk\n.popsection");
+extern int plain_thunk(int value);
+
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "test") == 0) return middle(mcp_type_fixture[0]);
+    if (argc > 1 && strcmp(argv[1], "test") == 0) return middle(plain_thunk(mcp_type_fixture[0]));
     return mcp_patch_fixture[0] + mcp_utf8_fixture[argc] + mcp_long_fixture[argc];
 }
 

@@ -215,6 +215,8 @@ public class Engine {
             for (var register : p.getRegisters(a))
                 if (register.getName().equals(symbol.getName()))
                     throw new BridgeException("INVALID_ARGUMENT", "Register symbol may not be renamed: " + symbol.getName());
+        // Unchanged is a no-op, even for a default thunk that shows its target's name.
+        if (name.equals(symbol.getName())) return;
         // Ghidra resets a function given its own default name to that default, without a duplicate check.
         if (symbol.getSymbolType() == SymbolType.FUNCTION && name.equals(SymbolUtilities.getDefaultFunctionName(a))) return;
         // Functions and labels may share a name across addresses, but not at one address.
@@ -414,7 +416,9 @@ public class Engine {
         Address from = r.getFromAddress();
         if (from.isMemoryAddress() && !from.isLoadedMemoryAddress()) return true;
         MemoryBlock block = p.getMemory().getBlock(from);
-        return block != null && FRAME_TABLES.contains(block.getName());
+        // Code can be hidden in a frame table (or a section named like one): never drop its references.
+        return block != null && FRAME_TABLES.contains(block.getName())
+            && p.getListing().getInstructionContaining(from) == null;
     }
     private JsonObject context(Program p, JsonObject args, TaskMonitor monitor) throws Exception {
         Function f = function(p, args);
